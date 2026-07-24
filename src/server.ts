@@ -1,0 +1,196 @@
+// Svastha Chat Lead Bot — Meta (Facebook Page + Instagram) DM booking assistant.
+// Dev: npm run dev · Production: npm run build && npm start
+import crypto from "node:crypto";
+import express, { type Request, type Response } from "express";
+import { generateAndSendReply } from "./bot.js";
+import { CONFIG, ENV } from "./settings.js";
+import { Store } from "./store.js";
+import type { MetaMessagingEvent, MetaWebhookBody, Platform } from "./types.js";
+
+const GRAPH = "https://graph.facebook.com/v23.0";
+const store = new Store(ENV.MONGODB_URI, ENV.DB_NAME || "svastha_chatbot");
+const app = express();
+const startedAt = new Date();
+
+interface RawBodyRequest extends Request {
+  rawBody?: Buffer;
+}
+
+// Keep raw body for webhook signature verification
+app.use(
+  express.json({
+    verify: (req, _res, buf) => {
+      (req as RawBodyRequest).rawBody = buf;
+    },
+  })
+);
+
+const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
+
+// ── Meta webhook verification handshake ─────────────────────────────
+app.get("/webhook", (req: Request, res: Response) => {
+  if (req.query["hub.mode"] === "subscribe" && req.query["hub.verify_token"] === ENV.VERIFY_TOKEN) {
+    res.type("text/plain").send(req.query["hub.challenge"]);
+    return;
+  }
+  res.sendStatus(403);
+});
+
+function validSignature(req: RawBodyRequest): boolean {
+  if (!ENV.APP_SECRET) return true; // signature checking disabled (dev only)
+  const sig = req.get("X-Hub-Signature-256") ?? "";
+  if (!sig.startsWith("sha256=") || !req.rawBody) return false;
+  const expected = crypto.createHmac("sha256", ENV.APP_SECRET).update(req.rawBody).digest("hex");
+  try {
+    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig.slice(7)));
+  } catch {
+    return false;
+  }
+}
+
+// ── Incoming events ─────────────────────────────────────────────────
+app.post("/webhook", (req: Request, res: Response) => {
+  if (!validSignature(req as RawBodyRequest)) {
+    log("Invalid webhook signature — dropping event");
+    res.sendStatus(403);
+    return;
+  }
+  const body = req.body as MetaWebhookBody;
+  const platform: Platform = body.object === "instagram" ? "instagram" : "facebook";
+  for (const entry of body.entry ?? []) {
+    for (const event of entry.messaging ?? []) {
+      // fire-and-forget: always answer Meta fast (slow webhooks get disabled)
+      handleEvent(event, platform).catch((err) => log("handleEvent error:", err));
+    }
+  }
+  res.json({ status: "ok" });
+});
+
+async function handleEvent(event: MetaMessagingEvent, platform: Platform): Promise<void> {
+  const senderId = event.sender?.id;
+  const message = event.message;
+  if (!senderId || !message) return; // delivery receipts, reads, reactions etc.
+
+  if (message.mid && (await store.seenMessage(message.mid))) return; // duplicate delivery
+
+  // Echo = a message sent BY the page (our bot, or a human agent in the inbox)
+  if (message.is_echo) {
+    if (!message.app_id) {
+      // No app_id → typed by a human in Business Suite → pause bot for this user
+      const recipientId = event.recipient?.id;
+      if (recipientId) {
+        const pauseH = CONFIG.behavior.human_takeover_pause_hours ?? 12;
+        await store.pauseUser(recipientId, pauseH);
+        log(`Human replied to ${recipientId} — bot paused ${pauseH}h`);
+      }
+    }
+    return;
+  }
+
+  let text = message.text;
+  if (!text) {
+    const kind = message.attachments?.[0]?.type ?? "attachment";
+    text = `[customer sent a ${kind}]`;
+  }
+
+  if (await store.isPaused(senderId)) {
+    log(`User ${senderId} is in human-handling mode — bot stays silent`);
+    await store.addMessage(senderId, platform, "user", text);
+    return;
+  }
+
+  await store.addMessage(senderId, platform, "user", text);
+  log(`[${platform}] ${senderId}: ${text.slice(0, 120)}`);
+
+  try {
+    await generateAndSendReply(senderId, platform, store, sendText);
+  } catch (err) {
+    log(`Failed to generate/send reply for ${senderId}:`, err);
+  }
+}
+
+// ── Send API (works for FB Page and linked IG account) ──────────────
+async function sendText(recipientId: string, text: string): Promise<void> {
+  // IG caps messages at 1000 chars — split long replies
+  const chunks = text.match(/[\s\S]{1,950}/g) ?? [text];
+  for (const chunk of chunks) {
+    const r = await fetch(
+      `${GRAPH}/me/messages?access_token=${encodeURIComponent(ENV.PAGE_ACCESS_TOKEN)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          recipient: { id: recipientId },
+          messaging_type: "RESPONSE",
+          message: { text: chunk },
+        }),
+        signal: AbortSignal.timeout(15000),
+      }
+    );
+    if (!r.ok) {
+      const body = await r.text();
+      log(`Send API error ${r.status}: ${body}`);
+      throw new Error(`Send API ${r.status}`);
+    }
+  }
+}
+
+// ── Status + admin pages ────────────────────────────────────────────
+const esc = (s: unknown): string =>
+  String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
+
+app.get("/", (_req: Request, res: Response) => {
+  res.send(`<html><body style="font-family:sans-serif;max-width:640px;margin:40px auto">
+    <h2>🟢 ${esc(CONFIG.business.name)} Chat Bot is running</h2>
+    <p>Up since ${startedAt.toISOString()}</p>
+    <p>Webhook endpoint: <code>/webhook</code> · Lead dashboard: <code>/admin?key=...</code></p>
+  </body></html>`);
+});
+
+app.get("/health", (_req: Request, res: Response) => {
+  res.json({ ok: true });
+});
+
+app.get("/admin", async (req: Request, res: Response) => {
+  if (!ENV.ADMIN_KEY || req.query.key !== ENV.ADMIN_KEY) {
+    res.sendStatus(403);
+    return;
+  }
+  const [stats, leads, flags] = await Promise.all([store.stats(), store.recentLeads(), store.recentFlags()]);
+  const fmt = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
+  const leadRows = leads
+    .map(
+      (l) => `<tr><td>${fmt(l.ts)}</td><td>${esc(l.type)}</td><td>${esc(l.platform)}</td>
+      <td>${esc(l.data?.name)}</td><td>${esc(l.data?.phone)}</td><td>${esc(l.data?.preferred_time)}</td>
+      <td>${l.booked ? "✅ sent" : "⚠️ webhook failed"}</td><td>${esc(l.data?.notes)}</td></tr>`
+    )
+    .join("");
+  const flagRows = flags
+    .map(
+      (f) => `<tr><td>${fmt(f.ts)}</td><td>${esc(f.platform)}</td>
+      <td>${esc(f.data?.reason)}</td><td>${esc(f.data?.summary)}</td></tr>`
+    )
+    .join("");
+  res.send(`<html><head><style>
+      body{font-family:sans-serif;max-width:1100px;margin:24px auto;padding:0 12px}
+      table{border-collapse:collapse;width:100%;margin-bottom:32px;font-size:14px}
+      th,td{border:1px solid #ddd;padding:6px 8px;text-align:left}th{background:#f5f5f5}
+    </style></head><body>
+    <h2>${esc(CONFIG.business.name)} — Lead Dashboard</h2>
+    <p>Total: ${stats.leads} bookings · ${stats.flags} human flags · ${stats.messages} messages</p>
+    <h3>Recent bookings</h3>
+    <table><tr><th>Time (UTC)</th><th>Type</th><th>Source</th><th>Name</th><th>Phone</th><th>Preferred time</th><th>Webhook</th><th>Notes</th></tr>${leadRows}</table>
+    <h3>Flagged for human</h3>
+    <table><tr><th>Time (UTC)</th><th>Source</th><th>Reason</th><th>Summary</th></tr>${flagRows}</table>
+  </body></html>`);
+});
+
+// ── Boot ────────────────────────────────────────────────────────────
+const PORT = Number(ENV.PORT) || 8000;
+store
+  .init()
+  .then(() => app.listen(PORT, () => log(`Chat Lead Bot listening on port ${PORT}`)))
+  .catch((err: Error) => {
+    console.error("MongoDB connection failed:", err.message);
+    process.exit(1);
+  });

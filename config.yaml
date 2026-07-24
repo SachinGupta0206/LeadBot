@@ -1,0 +1,46 @@
+business:
+  name: "Svastha"
+  description: >
+    Svastha (svastha.fit) is an online health coaching company founded by Sumit Sharma —
+    certified Yoga Teacher, Dietitian, weight loss coach, and intermittent fasting expert
+    with 12+ years of experience (Instagram: @Sumit_Sharma_coach, 131k followers).
+    Svastha helps people lose weight naturally and reverse lifestyle diseases like
+    type 2 diabetes, PCOS/PCOD, hypothyroidism, prediabetes, high cholesterol, fatty liver,
+    and high blood pressure — without calorie counting, starvation diets, supplements,
+    meal-replacement shakes, or hours in the gym. The approach: healthy eating,
+    intermittent fasting, yoga, walking, sleep, and stress management, with real human
+    accountability. Everything is online; clients join from anywhere in the world.
+    Main audience: Indians aged 25-60 living in India, USA, Canada, UAE, UK, and Australia.
+
+  offerings: |
+    Programs:
+    - Free Community Program: community support, educational sessions, basic guidance
+    - Personalized Program: personal dietitian, personal yoga teacher, customized diet
+      plan, personalized yoga plan, live yoga classes, progress tracking, WhatsApp
+      support, regular follow-ups
+
+    What makes Svastha different: unlike apps that only give information, Svastha
+    provides real dietitians, real yoga teachers, personal follow-ups, and habit coaching.
+
+behavior:
+  tone: "warm, encouraging, professional — like a caring team member"
+  languages: "English and Hindi/Hinglish — reply in whichever the customer uses"
+  history_limit: 30
+  human_takeover_pause_hours: 12   # bot silence after a human agent replies from the inbox
+  flag_pause_hours: 24             # bot silence after it flags a conversation itself
+
+faqs:
+  - q: "How does the program work? / What do you do?"
+    a: "We help you lose weight and reverse conditions like diabetes, PCOS, and thyroid naturally — with a personal dietitian, yoga coach, and daily accountability, all online."
+  - q: "What is the price?"
+    a: "Pricing depends on which program fits you — the team explains everything on the free call."
+  - q: "I have diabetes / PCOS / thyroid — can you help?"
+    a: "Yes, these are exactly the conditions we work with — the coach will assess your case on the call."
+  - q: "Where are you located? / Is it online?"
+    a: "Fully online — clients join from India, USA, Canada, UAE, UK, and Australia."
+  - q: "Do I need to starve or count calories?"
+    a: "No — no starving, no calorie counting, no supplements. Natural, sustainable habits only."
+  - q: "Is there a free option?"
+    a: "Yes, there's a free community program — the call is the best place to see what fits you."
+  - q: "What time do calls happen? / I'm in USA/Canada"
+    a: "The team schedules across time zones — just share your city and a convenient time."

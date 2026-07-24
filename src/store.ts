@@ -1,0 +1,110 @@
+// MongoDB storage: conversation history, dedup, human-pause state, leads, flags.
+import { MongoClient, type Db } from "mongodb";
+import type { ChatMessage, FlagData, FlagDoc, LeadData, LeadDoc, Platform, Role } from "./types.js";
+
+export class Store {
+  private client: MongoClient;
+  private dbName: string;
+  private db!: Db;
+
+  constructor(uri: string, dbName = "svastha_chatbot") {
+    this.client = new MongoClient(uri);
+    this.dbName = dbName;
+  }
+
+  async init(): Promise<void> {
+    await this.client.connect();
+    this.db = this.client.db(this.dbName);
+    // auto-expire dedup records after 3 days
+    await this.db.collection("seen_mids").createIndex({ ts: 1 }, { expireAfterSeconds: 259200 });
+    await this.db.collection("messages").createIndex({ sender_id: 1, ts: 1 });
+    await this.db.collection("paused").createIndex({ sender_id: 1 }, { unique: true });
+    await this.db.collection("leads").createIndex({ ts: -1 });
+    console.log(`MongoDB connected (db: ${this.dbName})`);
+  }
+
+  /** Returns true if this message id was already processed (and records it if not). */
+  async seenMessage(mid: string): Promise<boolean> {
+    try {
+      await this.db.collection("seen_mids").insertOne({ _id: mid as never, ts: new Date() });
+      return false;
+    } catch (err) {
+      if ((err as { code?: number }).code === 11000) return true; // duplicate key → already seen
+      throw err;
+    }
+  }
+
+  async addMessage(senderId: string, platform: Platform, role: Role, content: string): Promise<void> {
+    await this.db.collection("messages").insertOne({
+      sender_id: senderId, platform, role, content, ts: new Date(),
+    });
+  }
+
+  async getHistory(senderId: string, limit = 30): Promise<ChatMessage[]> {
+    const rows = await this.db
+      .collection<{ role: Role; content: string }>("messages")
+      .find({ sender_id: senderId })
+      .sort({ ts: -1 })
+      .limit(limit)
+      .toArray();
+    rows.reverse();
+    // Claude requires the first message to be from the user
+    while (rows.length && rows[0]!.role !== "user") rows.shift();
+    // merge consecutive same-role turns
+    const merged: ChatMessage[] = [];
+    for (const m of rows) {
+      const last = merged[merged.length - 1];
+      if (last && last.role === m.role) {
+        last.content += "\n" + m.content;
+      } else {
+        merged.push({ role: m.role, content: m.content });
+      }
+    }
+    return merged;
+  }
+
+  async pauseUser(senderId: string, hours = 12): Promise<void> {
+    await this.db.collection("paused").updateOne(
+      { sender_id: senderId },
+      { $set: { until: new Date(Date.now() + hours * 3600 * 1000) } },
+      { upsert: true }
+    );
+  }
+
+  async isPaused(senderId: string): Promise<boolean> {
+    const row = await this.db.collection<{ until: Date }>("paused").findOne({ sender_id: senderId });
+    return !!(row && row.until > new Date());
+  }
+
+  async saveLead(
+    senderId: string, platform: Platform, type: "sales" | "support", data: LeadData, booked: boolean
+  ): Promise<void> {
+    await this.db.collection("leads").insertOne({
+      sender_id: senderId, platform, type, data, booked, ts: new Date(),
+    });
+  }
+
+  async saveFlag(senderId: string, platform: Platform, data: FlagData): Promise<void> {
+    await this.db.collection("flags").insertOne({
+      sender_id: senderId, platform, data, ts: new Date(),
+    });
+  }
+
+  // ── For the admin page ────────────────────────────────────────────
+  async recentLeads(limit = 50): Promise<LeadDoc[]> {
+    return this.db.collection<LeadDoc>("leads").find().sort({ ts: -1 }).limit(limit).toArray();
+  }
+
+  async recentFlags(limit = 50): Promise<FlagDoc[]> {
+    return this.db.collection<FlagDoc>("flags").find().sort({ ts: -1 }).limit(limit).toArray();
+  }
+
+  async stats(): Promise<{ leads: number; flags: number; messages: number }> {
+    const [leads, flags, messages] = await Promise.all([
+      this.db.collection("leads").countDocuments(),
+      this.db.collection("flags").countDocuments(),
+      this.db.collection("messages").countDocuments(),
+    ]);
+    return { leads, flags, messages };
+  }
+}
