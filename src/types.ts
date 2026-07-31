@@ -49,6 +49,7 @@ export interface FlagData {
 export interface LeadDoc {
   sender_id: string;
   platform: Platform;
+  page_id: string;
   type: CallType;
   data: LeadData;
   booked: boolean;
@@ -79,5 +80,5 @@ export interface MetaMessagingEvent {
 
 export interface MetaWebhookBody {
   object?: string;
-  entry?: Array<{ messaging?: MetaMessagingEvent[] }>;
+  entry?: Array<{ id?: string; messaging?: MetaMessagingEvent[] }>;
 }

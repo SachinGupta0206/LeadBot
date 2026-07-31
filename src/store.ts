@@ -106,6 +106,7 @@ export class Store {
   async saveLead(
     senderId: string,
     platform: Platform,
+    pageId: string,
     type: "sales" | "support",
     data: LeadData,
     booked: boolean,
@@ -113,6 +114,7 @@ export class Store {
     await this.db.collection("leads").insertOne({
       sender_id: senderId,
       platform,
+      page_id: pageId,
       type,
       data,
       booked,

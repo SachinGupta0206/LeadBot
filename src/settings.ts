@@ -8,7 +8,6 @@ dotenv.config();
 
 const REQUIRED = [
   "VERIFY_TOKEN",
-  "PAGE_ACCESS_TOKEN",
   "ANTHROPIC_API_KEY",
   "MONGODB_URI",
   "SALES_WEBHOOK_URL",
@@ -16,6 +15,7 @@ const REQUIRED = [
 ] as const;
 
 const OPTIONAL = [
+  "PAGE_TOKENS",
   "APP_SECRET",
   "NOTIFY_WEBHOOK_URL",
   "ADMIN_KEY",
@@ -27,16 +27,43 @@ const OPTIONAL = [
 type EnvKey = (typeof REQUIRED)[number] | (typeof OPTIONAL)[number];
 
 export const ENV: Record<EnvKey, string> = Object.fromEntries(
-  [...REQUIRED, ...OPTIONAL].map((k) => [k, process.env[k] ?? ""])
+  [...REQUIRED, ...OPTIONAL].map((k) => [k, process.env[k] ?? ""]),
 ) as Record<EnvKey, string>;
 
 const missing = REQUIRED.filter((k) => !ENV[k]);
 if (missing.length) {
   console.error(
-    `Missing required settings: ${missing.join(", ")} — set them in .env (local) or Railway → Variables.`
+    `Missing required settings: ${missing.join(", ")} — set them in .env (local) or Railway → Variables.`,
   );
   process.exit(1);
 }
+
+/**
+ * Access tokens per connected account.
+ * PAGE_TOKENS is a JSON object mapping each Facebook Page ID / Instagram account ID
+ * to its access token, e.g. {"1234567890":"EAA...","9876543210":"EAA..."}.
+ */
+export const PAGE_TOKENS: Record<string, string> = (() => {
+  if (!ENV.PAGE_TOKENS) {
+    console.error(
+      "PAGE_TOKENS is required. Set it as a JSON map of page/IG-account ID → token.\n" +
+        `Example: PAGE_TOKENS={"<page_id>":"<token>","<ig_account_id>":"<token>"}`,
+    );
+    process.exit(1);
+  }
+  try {
+    const parsed = JSON.parse(ENV.PAGE_TOKENS) as Record<string, string>;
+    if (typeof parsed !== "object" || Array.isArray(parsed))
+      throw new Error("not an object");
+    return parsed;
+  } catch (err) {
+    console.error(
+      `PAGE_TOKENS is not valid JSON (${(err as Error).message}). ` +
+        `Expected e.g. {"<page_id>":"<token>","<ig_account_id>":"<token>"}`,
+    );
+    process.exit(1);
+  }
+})();
 
 const configPath = process.env.CONFIG_PATH || "config.yaml";
 if (!fs.existsSync(configPath)) {
@@ -44,7 +71,9 @@ if (!fs.existsSync(configPath)) {
   process.exit(1);
 }
 
-export const CONFIG = yaml.load(fs.readFileSync(configPath, "utf8")) as AppConfig;
+export const CONFIG = yaml.load(
+  fs.readFileSync(configPath, "utf8"),
+) as AppConfig;
 
 for (const key of ["business", "behavior"] as const) {
   if (!CONFIG[key]) {

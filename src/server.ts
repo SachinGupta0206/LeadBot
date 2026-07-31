@@ -3,7 +3,7 @@
 import crypto from "node:crypto";
 import express, { type Request, type Response } from "express";
 import { generateAndSendReply } from "./bot.js";
-import { CONFIG, ENV } from "./settings.js";
+import { CONFIG, ENV, PAGE_TOKENS } from "./settings.js";
 import { Store } from "./store.js";
 import type { MetaMessagingEvent, MetaWebhookBody, Platform } from "./types.js";
 
@@ -68,9 +68,11 @@ app.post("/webhook", (req: Request, res: Response) => {
   const platform: Platform =
     body.object === "instagram" ? "instagram" : "facebook";
   for (const entry of body.entry ?? []) {
+    // entry.id = the Page ID (facebook) or IG account ID (instagram) this event belongs to
+    const accountId = entry.id ?? "";
     for (const event of entry.messaging ?? []) {
       // fire-and-forget: always answer Meta fast (slow webhooks get disabled)
-      handleEvent(event, platform).catch((err) =>
+      handleEvent(event, platform, accountId).catch((err) =>
         log("handleEvent error:", err),
       );
     }
@@ -81,6 +83,7 @@ app.post("/webhook", (req: Request, res: Response) => {
 async function handleEvent(
   event: MetaMessagingEvent,
   platform: Platform,
+  accountId: string,
 ): Promise<void> {
   const senderId = event.sender?.id;
   const message = event.message;
@@ -118,19 +121,41 @@ async function handleEvent(
   log(`[${platform}] ${senderId}: ${text.slice(0, 120)}`);
 
   try {
-    await generateAndSendReply(senderId, platform, store, sendText);
+    await generateAndSendReply(
+      senderId,
+      platform,
+      accountId,
+      store,
+      (rid, text) => sendText(rid, text, accountId),
+    );
   } catch (err) {
     log(`Failed to generate/send reply for ${senderId}:`, err);
   }
 }
 
+/** Pick the right access token for the Page / IG account that received the message. */
+function tokenFor(accountId: string): string {
+  const token = PAGE_TOKENS[accountId];
+  if (!token) {
+    throw new Error(
+      `No access token configured for account ID ${accountId}. ` +
+        `Add it to PAGE_TOKENS (configured IDs: ${Object.keys(PAGE_TOKENS).join(", ") || "none"})`,
+    );
+  }
+  return token;
+}
+
 // ── Send API (works for FB Page and linked IG account) ──────────────
-async function sendText(recipientId: string, text: string): Promise<void> {
+async function sendText(
+  recipientId: string,
+  text: string,
+  accountId: string,
+): Promise<void> {
   // IG caps messages at 1000 chars — split long replies
   const chunks = text.match(/[\s\S]{1,950}/g) ?? [text];
   for (const chunk of chunks) {
     const r = await fetch(
-      `${GRAPH}/me/messages?access_token=${encodeURIComponent(ENV.PAGE_ACCESS_TOKEN)}`,
+      `${GRAPH}/me/messages?access_token=${encodeURIComponent(tokenFor(accountId))}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -202,7 +227,7 @@ app.get("/admin", async (req: Request, res: Response) => {
     .map(
       (
         l,
-      ) => `<tr><td>${fmt(l.ts)}</td><td>${esc(l.type)}</td><td>${esc(l.platform)}</td>
+      ) => `<tr><td>${fmt(l.ts)}</td><td>${esc(l.type)}</td><td>${esc(l.platform)}</td><td>${esc(l.page_id)}</td>
       <td>${esc(l.data?.name)}</td><td>${esc(l.data?.phone)}</td><td>${esc(l.data?.preferred_time)}</td>
       <td>${l.booked ? "✅ sent" : "⚠️ webhook failed"}</td><td>${esc(l.data?.notes)}</td></tr>`,
     )
@@ -229,7 +254,7 @@ app.get("/admin", async (req: Request, res: Response) => {
     <h2>${esc(CONFIG.business.name)} — Lead Dashboard</h2>
     <p>Total: ${stats.leads} bookings · ${stats.flags} human flags · ${stats.messages} messages</p>
     <h3>Recent bookings</h3>
-    <table><tr><th>Time (UTC)</th><th>Type</th><th>Source</th><th>Name</th><th>Phone</th><th>Preferred time</th><th>Webhook</th><th>Notes</th></tr>${leadRows}</table>
+    <table><tr><th>Time (UTC)</th><th>Type</th><th>Source</th><th>Page/IG ID</th><th>Name</th><th>Phone</th><th>Preferred time</th><th>Webhook</th><th>Notes</th></tr>${leadRows}</table>
     <h3>Flagged for human</h3>
     <table><tr><th>Time (UTC)</th><th>Source</th><th>Reason</th><th>Summary</th></tr>${flagRows}</table>
     <h3>Active users (reset for testing)</h3>

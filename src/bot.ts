@@ -12,9 +12,20 @@ const CONTACT_FIELDS: Anthropic.Tool.InputSchema = {
   type: "object",
   properties: {
     name: { type: "string", description: "Customer's full name" },
-    phone: { type: "string", description: "Phone number WITH country code (clients are worldwide)" },
-    preferred_time: { type: "string", description: "Preferred date/time for the call, including their city or timezone" },
-    notes: { type: "string", description: "Useful context: their goal, health condition, country, etc." },
+    phone: {
+      type: "string",
+      description: "Phone number WITH country code (clients are worldwide)",
+    },
+    preferred_time: {
+      type: "string",
+      description:
+        "Preferred date/time for the call, including their city or timezone",
+    },
+    notes: {
+      type: "string",
+      description:
+        "Useful context: their goal, health condition, country, etc.",
+    },
   },
   required: ["name", "phone", "preferred_time"],
 };
@@ -44,7 +55,10 @@ const TOOLS: Anthropic.Tool[] = [
       type: "object",
       properties: {
         reason: { type: "string", description: "Why a human is needed" },
-        summary: { type: "string", description: "1-2 line summary of the conversation so far" },
+        summary: {
+          type: "string",
+          description: "1-2 line summary of the conversation so far",
+        },
       },
       required: ["reason", "summary"],
     },
@@ -54,7 +68,9 @@ const TOOLS: Anthropic.Tool[] = [
 function buildSystemPrompt(platform: Platform): string {
   const b = CONFIG.business;
   const p = CONFIG.behavior;
-  const faqs = (CONFIG.faqs ?? []).map((f) => `Q: ${f.q}\nA: ${f.a}`).join("\n");
+  const faqs = (CONFIG.faqs ?? [])
+    .map((f) => `Q: ${f.q}\nA: ${f.a}`)
+    .join("\n");
   return `You are a team member at ${b.name}, handling ${platform} DMs. Your ONLY job is to book calls. You do NOT coach, advise, or answer health questions in chat — the call is where all of that happens.
 
 ABOUT ${b.name.toUpperCase()}
@@ -90,11 +106,16 @@ const WEBHOOKS: Record<CallType, () => string> = {
 };
 
 export async function postLeadToWebhook(
-  type: CallType, senderId: string, platform: Platform, data: LeadData
+  type: CallType,
+  senderId: string,
+  platform: Platform,
+  pageId: string,
+  data: LeadData,
 ): Promise<boolean> {
   const payload = {
     call_type: type,
     source: platform,
+    page_id: pageId, // which FB Page / IG account the lead came from
     sender_id: senderId,
     timestamp: new Date().toISOString(),
     ...data,
@@ -114,13 +135,20 @@ export async function postLeadToWebhook(
   }
 }
 
-export async function notifyTeam(text: string, extra: Record<string, unknown> = {}): Promise<void> {
+export async function notifyTeam(
+  text: string,
+  extra: Record<string, unknown> = {},
+): Promise<void> {
   if (!ENV.NOTIFY_WEBHOOK_URL) return;
   try {
     await fetch(ENV.NOTIFY_WEBHOOK_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, timestamp: new Date().toISOString(), ...extra }),
+      body: JSON.stringify({
+        text,
+        timestamp: new Date().toISOString(),
+        ...extra,
+      }),
       signal: AbortSignal.timeout(10000),
     });
   } catch (err) {
@@ -129,10 +157,20 @@ export async function notifyTeam(text: string, extra: Record<string, unknown> = 
 }
 
 export async function generateAndSendReply(
-  senderId: string, platform: Platform, store: Store, sendText: SendText
+  senderId: string,
+  platform: Platform,
+  pageId: string,
+  store: Store,
+  sendText: SendText,
 ): Promise<void> {
-  const history = await store.getHistory(senderId, CONFIG.behavior.history_limit ?? 30);
-  const messages: Anthropic.MessageParam[] = history.map((m) => ({ role: m.role, content: m.content }));
+  const history = await store.getHistory(
+    senderId,
+    CONFIG.behavior.history_limit ?? 30,
+  );
+  const messages: Anthropic.MessageParam[] = history.map((m) => ({
+    role: m.role,
+    content: m.content,
+  }));
 
   for (let round = 0; round < 4; round++) {
     const resp = await client.messages.create({
@@ -143,8 +181,12 @@ export async function generateAndSendReply(
       messages,
     });
 
-    const textParts = resp.content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text);
-    const toolCalls = resp.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
+    const textParts = resp.content
+      .filter((b): b is Anthropic.TextBlock => b.type === "text")
+      .map((b) => b.text);
+    const toolCalls = resp.content.filter(
+      (b): b is Anthropic.ToolUseBlock => b.type === "tool_use",
+    );
 
     if (!toolCalls.length) {
       const reply = textParts.join("\n").trim();
@@ -159,10 +201,17 @@ export async function generateAndSendReply(
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const tc of toolCalls) {
       if (tc.name === "book_sales_call" || tc.name === "book_support_call") {
-        const type: CallType = tc.name === "book_sales_call" ? "sales" : "support";
+        const type: CallType =
+          tc.name === "book_sales_call" ? "sales" : "support";
         const lead = tc.input as LeadData;
-        const ok = await postLeadToWebhook(type, senderId, platform, lead);
-        await store.saveLead(senderId, platform, type, lead, ok);
+        const ok = await postLeadToWebhook(
+          type,
+          senderId,
+          platform,
+          pageId,
+          lead,
+        );
+        await store.saveLead(senderId, platform, pageId, type, lead, ok);
         results.push({
           type: "tool_result",
           tool_use_id: tc.id,
@@ -171,24 +220,39 @@ export async function generateAndSendReply(
             : "Booking system temporarily unavailable. Apologize and say the team will contact them to confirm the call.",
         });
         if (!ok) {
-          await notifyTeam(`⚠️ ${type} webhook FAILED — lead saved in DB, book manually`, {
-            lead, platform, sender_id: senderId,
-          });
+          await notifyTeam(
+            `⚠️ ${type} webhook FAILED — lead saved in DB, book manually`,
+            {
+              lead,
+              platform,
+              sender_id: senderId,
+            },
+          );
         }
       } else if (tc.name === "flag_for_human") {
         const flag = tc.input as FlagData;
         await store.pauseUser(senderId, CONFIG.behavior.flag_pause_hours ?? 24);
         await store.saveFlag(senderId, platform, flag);
-        await notifyTeam(`🙋 Human needed on ${platform}: ${flag.reason} — ${flag.summary}`, {
-          platform, sender_id: senderId, ...flag,
-        });
+        await notifyTeam(
+          `🙋 Human needed on ${platform}: ${flag.reason} — ${flag.summary}`,
+          {
+            platform,
+            sender_id: senderId,
+            ...flag,
+          },
+        );
         results.push({
           type: "tool_result",
           tool_use_id: tc.id,
-          content: "Conversation flagged. Tell the customer a team member will reply soon, then stop.",
+          content:
+            "Conversation flagged. Tell the customer a team member will reply soon, then stop.",
         });
       } else {
-        results.push({ type: "tool_result", tool_use_id: tc.id, content: "Unknown tool." });
+        results.push({
+          type: "tool_result",
+          tool_use_id: tc.id,
+          content: "Unknown tool.",
+        });
       }
     }
     messages.push({ role: "user", content: results });
