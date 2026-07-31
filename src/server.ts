@@ -22,14 +22,17 @@ app.use(
     verify: (req, _res, buf) => {
       (req as RawBodyRequest).rawBody = buf;
     },
-  })
+  }),
 );
 
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 
 // ── Meta webhook verification handshake ─────────────────────────────
 app.get("/webhook", (req: Request, res: Response) => {
-  if (req.query["hub.mode"] === "subscribe" && req.query["hub.verify_token"] === ENV.VERIFY_TOKEN) {
+  if (
+    req.query["hub.mode"] === "subscribe" &&
+    req.query["hub.verify_token"] === ENV.VERIFY_TOKEN
+  ) {
     res.type("text/plain").send(req.query["hub.challenge"]);
     return;
   }
@@ -40,9 +43,15 @@ function validSignature(req: RawBodyRequest): boolean {
   if (!ENV.APP_SECRET) return true; // signature checking disabled (dev only)
   const sig = req.get("X-Hub-Signature-256") ?? "";
   if (!sig.startsWith("sha256=") || !req.rawBody) return false;
-  const expected = crypto.createHmac("sha256", ENV.APP_SECRET).update(req.rawBody).digest("hex");
+  const expected = crypto
+    .createHmac("sha256", ENV.APP_SECRET)
+    .update(req.rawBody)
+    .digest("hex");
   try {
-    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig.slice(7)));
+    return crypto.timingSafeEqual(
+      Buffer.from(expected),
+      Buffer.from(sig.slice(7)),
+    );
   } catch {
     return false;
   }
@@ -56,17 +65,23 @@ app.post("/webhook", (req: Request, res: Response) => {
     return;
   }
   const body = req.body as MetaWebhookBody;
-  const platform: Platform = body.object === "instagram" ? "instagram" : "facebook";
+  const platform: Platform =
+    body.object === "instagram" ? "instagram" : "facebook";
   for (const entry of body.entry ?? []) {
     for (const event of entry.messaging ?? []) {
       // fire-and-forget: always answer Meta fast (slow webhooks get disabled)
-      handleEvent(event, platform).catch((err) => log("handleEvent error:", err));
+      handleEvent(event, platform).catch((err) =>
+        log("handleEvent error:", err),
+      );
     }
   }
   res.json({ status: "ok" });
 });
 
-async function handleEvent(event: MetaMessagingEvent, platform: Platform): Promise<void> {
+async function handleEvent(
+  event: MetaMessagingEvent,
+  platform: Platform,
+): Promise<void> {
   const senderId = event.sender?.id;
   const message = event.message;
   if (!senderId || !message) return; // delivery receipts, reads, reactions etc.
@@ -125,7 +140,7 @@ async function sendText(recipientId: string, text: string): Promise<void> {
           message: { text: chunk },
         }),
         signal: AbortSignal.timeout(15000),
-      }
+      },
     );
     if (!r.ok) {
       const body = await r.text();
@@ -135,9 +150,29 @@ async function sendText(recipientId: string, text: string): Promise<void> {
   }
 }
 
+// ── Reset user (testing) ────────────────────────────────────────────
+app.post("/admin/reset-user", async (req: Request, res: Response) => {
+  if (!ENV.ADMIN_KEY || req.query.key !== ENV.ADMIN_KEY) {
+    res.sendStatus(403);
+    return;
+  }
+  const { sender_id } = req.body as { sender_id?: string };
+  if (!sender_id) {
+    res.status(400).json({ error: "sender_id required" });
+    return;
+  }
+  await store.resetUser(sender_id);
+  log(`Reset user ${sender_id}`);
+  res.json({ ok: true, message: `User ${sender_id} reset` });
+});
+
 // ── Status + admin pages ────────────────────────────────────────────
 const esc = (s: unknown): string =>
-  String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
+  String(s ?? "").replace(
+    /[&<>"]/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string,
+  );
 
 app.get("/", (_req: Request, res: Response) => {
   res.send(`<html><body style="font-family:sans-serif;max-width:640px;margin:40px auto">
@@ -156,19 +191,34 @@ app.get("/admin", async (req: Request, res: Response) => {
     res.sendStatus(403);
     return;
   }
-  const [stats, leads, flags] = await Promise.all([store.stats(), store.recentLeads(), store.recentFlags()]);
+  const [stats, leads, flags, users] = await Promise.all([
+    store.stats(),
+    store.recentLeads(),
+    store.recentFlags(),
+    store.listUsers(),
+  ]);
   const fmt = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
   const leadRows = leads
     .map(
-      (l) => `<tr><td>${fmt(l.ts)}</td><td>${esc(l.type)}</td><td>${esc(l.platform)}</td>
+      (
+        l,
+      ) => `<tr><td>${fmt(l.ts)}</td><td>${esc(l.type)}</td><td>${esc(l.platform)}</td>
       <td>${esc(l.data?.name)}</td><td>${esc(l.data?.phone)}</td><td>${esc(l.data?.preferred_time)}</td>
-      <td>${l.booked ? "✅ sent" : "⚠️ webhook failed"}</td><td>${esc(l.data?.notes)}</td></tr>`
+      <td>${l.booked ? "✅ sent" : "⚠️ webhook failed"}</td><td>${esc(l.data?.notes)}</td></tr>`,
     )
     .join("");
   const flagRows = flags
     .map(
       (f) => `<tr><td>${fmt(f.ts)}</td><td>${esc(f.platform)}</td>
-      <td>${esc(f.data?.reason)}</td><td>${esc(f.data?.summary)}</td></tr>`
+      <td>${esc(f.data?.reason)}</td><td>${esc(f.data?.summary)}</td></tr>`,
+    )
+    .join("");
+  const userRows = users
+    .map(
+      (
+        u,
+      ) => `<tr><td>${esc(u.sender_id)}</td><td>${esc(u.platform)}</td><td>${u.count}</td><td>${fmt(u.last)}</td>
+      <td><button onclick="resetUser('${esc(u.sender_id)}')" style="background:#e53e3e;color:#fff;border:none;padding:4px 10px;border-radius:4px;cursor:pointer">Reset</button></td></tr>`,
     )
     .join("");
   res.send(`<html><head><style>
@@ -182,6 +232,17 @@ app.get("/admin", async (req: Request, res: Response) => {
     <table><tr><th>Time (UTC)</th><th>Type</th><th>Source</th><th>Name</th><th>Phone</th><th>Preferred time</th><th>Webhook</th><th>Notes</th></tr>${leadRows}</table>
     <h3>Flagged for human</h3>
     <table><tr><th>Time (UTC)</th><th>Source</th><th>Reason</th><th>Summary</th></tr>${flagRows}</table>
+    <h3>Active users (reset for testing)</h3>
+    <table><tr><th>Sender ID</th><th>Platform</th><th>Messages</th><th>Last active</th><th>Action</th></tr>${userRows}</table>
+    <script>
+      function resetUser(id) {
+        if (!confirm('Reset conversation for ' + id + '?')) return;
+        fetch('/admin/reset-user?key=${esc(req.query.key as string)}', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({sender_id: id})
+        }).then(r => r.json()).then(d => { alert(d.message); location.reload(); });
+      }
+    </script>
   </body></html>`);
 });
 
@@ -189,7 +250,9 @@ app.get("/admin", async (req: Request, res: Response) => {
 const PORT = Number(ENV.PORT) || 8000;
 store
   .init()
-  .then(() => app.listen(PORT, () => log(`Chat Lead Bot listening on port ${PORT}`)))
+  .then(() =>
+    app.listen(PORT, () => log(`Chat Lead Bot listening on port ${PORT}`)),
+  )
   .catch((err: Error) => {
     console.error("MongoDB connection failed:", err.message);
     process.exit(1);

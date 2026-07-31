@@ -1,6 +1,14 @@
 // MongoDB storage: conversation history, dedup, human-pause state, leads, flags.
 import { MongoClient, type Db } from "mongodb";
-import type { ChatMessage, FlagData, FlagDoc, LeadData, LeadDoc, Platform, Role } from "./types.js";
+import type {
+  ChatMessage,
+  FlagData,
+  FlagDoc,
+  LeadData,
+  LeadDoc,
+  Platform,
+  Role,
+} from "./types.js";
 
 export class Store {
   private client: MongoClient;
@@ -16,9 +24,13 @@ export class Store {
     await this.client.connect();
     this.db = this.client.db(this.dbName);
     // auto-expire dedup records after 3 days
-    await this.db.collection("seen_mids").createIndex({ ts: 1 }, { expireAfterSeconds: 259200 });
+    await this.db
+      .collection("seen_mids")
+      .createIndex({ ts: 1 }, { expireAfterSeconds: 259200 });
     await this.db.collection("messages").createIndex({ sender_id: 1, ts: 1 });
-    await this.db.collection("paused").createIndex({ sender_id: 1 }, { unique: true });
+    await this.db
+      .collection("paused")
+      .createIndex({ sender_id: 1 }, { unique: true });
     await this.db.collection("leads").createIndex({ ts: -1 });
     console.log(`MongoDB connected (db: ${this.dbName})`);
   }
@@ -26,7 +38,9 @@ export class Store {
   /** Returns true if this message id was already processed (and records it if not). */
   async seenMessage(mid: string): Promise<boolean> {
     try {
-      await this.db.collection("seen_mids").insertOne({ _id: mid as never, ts: new Date() });
+      await this.db
+        .collection("seen_mids")
+        .insertOne({ _id: mid as never, ts: new Date() });
       return false;
     } catch (err) {
       if ((err as { code?: number }).code === 11000) return true; // duplicate key → already seen
@@ -34,9 +48,18 @@ export class Store {
     }
   }
 
-  async addMessage(senderId: string, platform: Platform, role: Role, content: string): Promise<void> {
+  async addMessage(
+    senderId: string,
+    platform: Platform,
+    role: Role,
+    content: string,
+  ): Promise<void> {
     await this.db.collection("messages").insertOne({
-      sender_id: senderId, platform, role, content, ts: new Date(),
+      sender_id: senderId,
+      platform,
+      role,
+      content,
+      ts: new Date(),
     });
   }
 
@@ -64,39 +87,69 @@ export class Store {
   }
 
   async pauseUser(senderId: string, hours = 12): Promise<void> {
-    await this.db.collection("paused").updateOne(
-      { sender_id: senderId },
-      { $set: { until: new Date(Date.now() + hours * 3600 * 1000) } },
-      { upsert: true }
-    );
+    await this.db
+      .collection("paused")
+      .updateOne(
+        { sender_id: senderId },
+        { $set: { until: new Date(Date.now() + hours * 3600 * 1000) } },
+        { upsert: true },
+      );
   }
 
   async isPaused(senderId: string): Promise<boolean> {
-    const row = await this.db.collection<{ until: Date }>("paused").findOne({ sender_id: senderId });
+    const row = await this.db
+      .collection<{ until: Date }>("paused")
+      .findOne({ sender_id: senderId });
     return !!(row && row.until > new Date());
   }
 
   async saveLead(
-    senderId: string, platform: Platform, type: "sales" | "support", data: LeadData, booked: boolean
+    senderId: string,
+    platform: Platform,
+    type: "sales" | "support",
+    data: LeadData,
+    booked: boolean,
   ): Promise<void> {
     await this.db.collection("leads").insertOne({
-      sender_id: senderId, platform, type, data, booked, ts: new Date(),
+      sender_id: senderId,
+      platform,
+      type,
+      data,
+      booked,
+      ts: new Date(),
     });
   }
 
-  async saveFlag(senderId: string, platform: Platform, data: FlagData): Promise<void> {
+  async saveFlag(
+    senderId: string,
+    platform: Platform,
+    data: FlagData,
+  ): Promise<void> {
     await this.db.collection("flags").insertOne({
-      sender_id: senderId, platform, data, ts: new Date(),
+      sender_id: senderId,
+      platform,
+      data,
+      ts: new Date(),
     });
   }
 
   // ── For the admin page ────────────────────────────────────────────
   async recentLeads(limit = 50): Promise<LeadDoc[]> {
-    return this.db.collection<LeadDoc>("leads").find().sort({ ts: -1 }).limit(limit).toArray();
+    return this.db
+      .collection<LeadDoc>("leads")
+      .find()
+      .sort({ ts: -1 })
+      .limit(limit)
+      .toArray();
   }
 
   async recentFlags(limit = 50): Promise<FlagDoc[]> {
-    return this.db.collection<FlagDoc>("flags").find().sort({ ts: -1 }).limit(limit).toArray();
+    return this.db
+      .collection<FlagDoc>("flags")
+      .find()
+      .sort({ ts: -1 })
+      .limit(limit)
+      .toArray();
   }
 
   async stats(): Promise<{ leads: number; flags: number; messages: number }> {
@@ -106,5 +159,44 @@ export class Store {
       this.db.collection("messages").countDocuments(),
     ]);
     return { leads, flags, messages };
+  }
+
+  /** Reset a user's conversation history and unpause them (for testing) */
+  async resetUser(senderId: string): Promise<void> {
+    await Promise.all([
+      this.db.collection("messages").deleteMany({ sender_id: senderId }),
+      this.db.collection("paused").deleteOne({ sender_id: senderId }),
+      this.db.collection("seen_mids").deleteMany({}), // clear dedup so messages can be reprocessed
+    ]);
+  }
+
+  /** List all unique sender IDs that have messages */
+  async listUsers(): Promise<
+    { sender_id: string; platform: string; count: number; last: Date }[]
+  > {
+    return this.db
+      .collection("messages")
+      .aggregate([
+        {
+          $group: {
+            _id: { sender_id: "$sender_id", platform: "$platform" },
+            count: { $sum: 1 },
+            last: { $max: "$ts" },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            sender_id: "$_id.sender_id",
+            platform: "$_id.platform",
+            count: 1,
+            last: 1,
+          },
+        },
+        { $sort: { last: -1 } },
+      ])
+      .toArray() as Promise<
+      { sender_id: string; platform: string; count: number; last: Date }[]
+    >;
   }
 }
