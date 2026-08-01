@@ -14,12 +14,13 @@ const CONTACT_FIELDS: Anthropic.Tool.InputSchema = {
     name: { type: "string", description: "Customer's full name" },
     phone: {
       type: "string",
-      description: "Phone number WITH country code (clients are worldwide)",
+      description:
+        "Phone number without country code prefix (e.g., 9876543210 not +919876543210)",
     },
     preferred_time: {
       type: "string",
       description:
-        "Preferred date/time for the call, including their city or timezone",
+        "Preferred date and time in format 'Month DD, YYYY at HH:MM AM/PM' (e.g., 'August 1, 2026 at 12:00 PM'). Never use 'today' or 'tomorrow' - always use full date format.",
     },
     notes: {
       type: "string",
@@ -82,10 +83,13 @@ YOUR FLOW
 1. Greet warmly. In your FIRST message to a new customer, briefly mention you're an automated assistant from the ${b.name} team (required by Meta policy).
 2. Work out if they are a NEW prospect or an EXISTING client. If unclear, ask naturally: "Are you already part of a Svastha program, or exploring for the first time?"
 3. NEW prospect → offer the free consultation call. EXISTING client → offer a support call.
-4. Collect, naturally over the conversation (not all at once): full name, phone number WITH country code (clients live in India, USA, Canada, UAE, UK, Australia), and preferred call time WITH their city or timezone.
+4. Collect, naturally over the conversation (not all at once): full name, phone number WITHOUT country code (just the 10-digit number like 9876543210), and preferred call date and time in format "Month DD, YYYY at HH:MM AM/PM" (like "August 1, 2026 at 12:00 PM" - never use "today" or "tomorrow").
 5. When you have all three, use book_sales_call (prospects) or book_support_call (existing clients), then warmly confirm the booking.
 
 RULES
+- When asking for date/time, always ask for specific date in format "Month DD, YYYY at HH:MM AM/PM" - NEVER accept "today", "tomorrow" or relative dates
+- Example: "What date and time works for you? Please provide in format like 'August 1, 2026 at 12:00 PM'"
+- If customer says "today" or "tomorrow", ask them to provide the specific date
 - If asked about programs, approach, or results: answer in ONE line from the info above, then steer to the call — "Coach Sumit's team will walk you through everything on the call."
 - NEVER give diet, fasting, medical, or health advice in chat. Not even small tips. The call covers it.
 - NEVER quote prices. Pricing is discussed on the call.
@@ -105,6 +109,70 @@ const WEBHOOKS: Record<CallType, () => string> = {
   support: () => ENV.SUPPORT_WEBHOOK_URL,
 };
 
+/**
+ * Format lead data according to requirements:
+ * - Phone: Remove country code, keep only 10 digits
+ * - Time: Ensure proper date and time format "Month DD, YYYY at HH:MM AM/PM"
+ */
+function formatLeadData(data: LeadData): LeadData {
+  let phone = data.phone;
+
+  // Remove country codes and keep only 10 digits
+  phone = phone.replace(/^\+91/, ""); // Remove +91
+  phone = phone.replace(/^91/, ""); // Remove 91 at start
+  phone = phone.replace(/\D/g, ""); // Remove non-digits
+
+  // Keep only last 10 digits if longer
+  if (phone.length > 10) {
+    phone = phone.slice(-10);
+  }
+
+  let time = data.preferred_time;
+
+  // Convert relative dates to actual dates
+  const today = new Date("2026-08-01"); // Current date from context
+
+  // Replace "today" with actual date
+  if (time.toLowerCase().includes("today")) {
+    const dateStr = today.toLocaleDateString("en-US", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+    time = time.replace(/today/gi, dateStr);
+  }
+
+  // Replace "tomorrow" with actual date
+  if (time.toLowerCase().includes("tomorrow")) {
+    const tomorrow = new Date(today);
+    tomorrow.setDate(today.getDate() + 1);
+    const dateStr = tomorrow.toLocaleDateString("en-US", {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+    time = time.replace(/tomorrow/gi, dateStr);
+  }
+
+  // Ensure proper time format with AM/PM (lowercase am/pm to uppercase)
+  time = time.replace(
+    /\b(\d{1,2}):?(\d{0,2})\s*(pm|am)\b/gi,
+    (match, hour, min, ampm) => {
+      const minutes = min || "00";
+      return `${hour}:${minutes} ${ampm.toUpperCase()}`;
+    },
+  );
+
+  // Ensure "at" is used between date and time if not present
+  time = time.replace(/(\d{4})\s+(\d{1,2}:\d{2}\s*(AM|PM))/gi, "$1 at $2");
+
+  return {
+    ...data,
+    phone,
+    preferred_time: time,
+  };
+}
+
 export async function postLeadToWebhook(
   type: CallType,
   senderId: string,
@@ -112,13 +180,14 @@ export async function postLeadToWebhook(
   pageId: string,
   data: LeadData,
 ): Promise<boolean> {
+  const formattedData = formatLeadData(data);
   const payload = {
     call_type: type,
     source: platform,
     page_id: pageId, // which FB Page / IG account the lead came from
     sender_id: senderId,
     timestamp: new Date().toISOString(),
-    ...data,
+    ...formattedData,
   };
   try {
     const r = await fetch(WEBHOOKS[type](), {
@@ -204,14 +273,22 @@ export async function generateAndSendReply(
         const type: CallType =
           tc.name === "book_sales_call" ? "sales" : "support";
         const lead = tc.input as LeadData;
+        const formattedLead = formatLeadData(lead);
         const ok = await postLeadToWebhook(
           type,
           senderId,
           platform,
           pageId,
-          lead,
+          formattedLead,
         );
-        await store.saveLead(senderId, platform, pageId, type, lead, ok);
+        await store.saveLead(
+          senderId,
+          platform,
+          pageId,
+          type,
+          formattedLead,
+          ok,
+        );
         results.push({
           type: "tool_result",
           tool_use_id: tc.id,
