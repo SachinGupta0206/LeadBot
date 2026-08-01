@@ -20,7 +20,7 @@ const CONTACT_FIELDS: Anthropic.Tool.InputSchema = {
     preferred_time: {
       type: "string",
       description:
-        "Preferred date and time in format 'Month DD, YYYY at HH:MM AM/PM' (e.g., 'August 1, 2026 at 12:00 PM'). Never use 'today' or 'tomorrow' - always use full date format.",
+        "Preferred date and time for the call in any natural format (e.g., 'tomorrow 2pm', 'Aug 15 10am', 'next Monday 3:30', etc.). Accept user's natural input.",
     },
     notes: {
       type: "string",
@@ -83,13 +83,11 @@ YOUR FLOW
 1. Greet warmly. In your FIRST message to a new customer, briefly mention you're an automated assistant from the ${b.name} team (required by Meta policy).
 2. Work out if they are a NEW prospect or an EXISTING client. If unclear, ask naturally: "Are you already part of a Svastha program, or exploring for the first time?"
 3. NEW prospect → offer the free consultation call. EXISTING client → offer a support call.
-4. Collect, naturally over the conversation (not all at once): full name, phone number WITHOUT country code (just the 10-digit number like 9876543210), and preferred call date and time in format "Month DD, YYYY at HH:MM AM/PM" (like "August 1, 2026 at 12:00 PM" - never use "today" or "tomorrow").
+4. Collect, naturally over the conversation (not all at once): full name, phone number WITHOUT country code (just the 10-digit number like 9876543210), and preferred call date/time in any natural format they provide (like "tomorrow 2pm", "Aug 15 10am", "next week", etc.).
 5. When you have all three, use book_sales_call (prospects) or book_support_call (existing clients), then warmly confirm the booking.
 
 RULES
-- When asking for date/time, always ask for specific date in format "Month DD, YYYY at HH:MM AM/PM" - NEVER accept "today", "tomorrow" or relative dates
-- Example: "What date and time works for you? Please provide in format like 'August 1, 2026 at 12:00 PM'"
-- If customer says "today" or "tomorrow", ask them to provide the specific date
+- Accept any natural date/time format from users (tomorrow, next week, Aug 15, etc.) - be flexible!
 - If asked about programs, approach, or results: answer in ONE line from the info above, then steer to the call — "Coach Sumit's team will walk you through everything on the call."
 - NEVER give diet, fasting, medical, or health advice in chat. Not even small tips. The call covers it.
 - NEVER quote prices. Pricing is discussed on the call.
@@ -112,7 +110,7 @@ const WEBHOOKS: Record<CallType, () => string> = {
 /**
  * Format lead data according to requirements:
  * - Phone: Remove country code, keep only 10 digits
- * - Time: Ensure proper date and time format "Month DD, YYYY at HH:MM AM/PM"
+ * - Time: Convert natural formats to "Month DD, YYYY at HH:MM AM/PM"
  */
 function formatLeadData(data: LeadData): LeadData {
   let phone = data.phone;
@@ -128,11 +126,9 @@ function formatLeadData(data: LeadData): LeadData {
   }
 
   let time = data.preferred_time;
+  const today = new Date("2026-08-01");
 
-  // Convert relative dates to actual dates
-  const today = new Date("2026-08-01"); // Current date from context
-
-  // Replace "today" with actual date
+  // Simple replacements for common formats
   if (time.toLowerCase().includes("today")) {
     const dateStr = today.toLocaleDateString("en-US", {
       year: "numeric",
@@ -142,7 +138,6 @@ function formatLeadData(data: LeadData): LeadData {
     time = time.replace(/today/gi, dateStr);
   }
 
-  // Replace "tomorrow" with actual date
   if (time.toLowerCase().includes("tomorrow")) {
     const tomorrow = new Date(today);
     tomorrow.setDate(today.getDate() + 1);
@@ -154,16 +149,13 @@ function formatLeadData(data: LeadData): LeadData {
     time = time.replace(/tomorrow/gi, dateStr);
   }
 
-  // Ensure proper time format with AM/PM (lowercase am/pm to uppercase)
-  time = time.replace(
-    /\b(\d{1,2}):?(\d{0,2})\s*(pm|am)\b/gi,
-    (match, hour, min, ampm) => {
-      const minutes = min || "00";
-      return `${hour}:${minutes} ${ampm.toUpperCase()}`;
-    },
-  );
+  // Fix common time formats - lowercase to proper case
+  time = time.replace(/\b(\d{1,2})\s*pm\b/gi, "$1:00 PM");
+  time = time.replace(/\b(\d{1,2})\s*am\b/gi, "$1:00 AM");
+  time = time.replace(/\b(\d{1,2}):(\d{2})\s*pm\b/gi, "$1:$2 PM");
+  time = time.replace(/\b(\d{1,2}):(\d{2})\s*am\b/gi, "$1:$2 AM");
 
-  // Ensure "at" is used between date and time if not present
+  // Ensure "at" between date and time
   time = time.replace(/(\d{4})\s+(\d{1,2}:\d{2}\s*(AM|PM))/gi, "$1 at $2");
 
   return {
@@ -300,7 +292,7 @@ export async function generateAndSendReply(
           await notifyTeam(
             `⚠️ ${type} webhook FAILED — lead saved in DB, book manually`,
             {
-              lead,
+              lead: formattedLead,
               platform,
               sender_id: senderId,
             },
