@@ -165,6 +165,7 @@ async function handleEvent(
 
   if (await store.isPaused(senderId)) {
     log(`User ${senderId} is in human-handling mode — bot stays silent`);
+    log(`[DEBUG] Checking pause status for ${senderId}`);
     await store.addMessage(senderId, platform, "user", text);
     return;
   }
@@ -246,8 +247,19 @@ app.post("/admin/reset-user", async (req: Request, res: Response) => {
     return;
   }
   await store.resetUser(sender_id);
-  log(`Reset user ${sender_id}`);
-  res.json({ ok: true, message: `User ${sender_id} reset` });
+  log(
+    `Reset user ${sender_id} - cleared messages, paused state, and seen_mids`,
+  );
+
+  // Verify the reset worked
+  const stillPaused = await store.isPaused(sender_id);
+  log(`Reset verification: user ${sender_id} paused=${stillPaused}`);
+
+  res.json({
+    ok: true,
+    message: `User ${sender_id} reset`,
+    paused: stillPaused,
+  });
 });
 
 // ── Status + admin pages ────────────────────────────────────────────
