@@ -7,7 +7,8 @@ import { CONFIG, ENV, PAGE_TOKENS } from "./settings.js";
 import { Store } from "./store.js";
 import type { MetaMessagingEvent, MetaWebhookBody, Platform } from "./types.js";
 
-const GRAPH = "https://graph.facebook.com/v23.0";
+const GRAPH_FB = "https://graph.facebook.com/v23.0";
+const GRAPH_IG = "https://graph.instagram.com/v23.0";
 const store = new Store(ENV.MONGODB_URI, ENV.DB_NAME || "svastha_chatbot");
 const app = express();
 const startedAt = new Date();
@@ -39,34 +40,45 @@ app.get("/webhook", (req: Request, res: Response) => {
   res.sendStatus(403);
 });
 
+/**
+ * Verify X-Hub-Signature-256.
+ * Facebook events are signed with the Facebook app secret; Instagram events
+ * are signed with the SEPARATE Instagram app secret (IG_APP_SECRET).
+ * We accept either, so both platforms work with one endpoint.
+ */
 function validSignature(req: RawBodyRequest): boolean {
-  if (!ENV.APP_SECRET) return true; // signature checking disabled (dev only)
+  const secrets = [ENV.APP_SECRET, ENV.IG_APP_SECRET].filter(Boolean);
+  if (!secrets.length) return true; // signature checking disabled (dev only)
   const sig = req.get("X-Hub-Signature-256") ?? "";
   if (!sig.startsWith("sha256=") || !req.rawBody) return false;
-  const expected = crypto
-    .createHmac("sha256", ENV.APP_SECRET)
-    .update(req.rawBody)
-    .digest("hex");
-  try {
-    return crypto.timingSafeEqual(
-      Buffer.from(expected),
-      Buffer.from(sig.slice(7)),
+  const provided = Buffer.from(sig.slice(7));
+  return secrets.some((secret) => {
+    const expected = Buffer.from(
+      crypto.createHmac("sha256", secret).update(req.rawBody!).digest("hex"),
     );
-  } catch {
-    return false;
-  }
+    try {
+      return crypto.timingSafeEqual(expected, provided);
+    } catch {
+      return false;
+    }
+  });
 }
 
 // ── Incoming events ─────────────────────────────────────────────────
 app.post("/webhook", (req: Request, res: Response) => {
-  if (!validSignature(req as RawBodyRequest)) {
-    log("Invalid webhook signature — dropping event");
-    res.sendStatus(403);
-    return;
-  }
   const body = req.body as MetaWebhookBody;
   const platform: Platform =
     body.object === "instagram" ? "instagram" : "facebook";
+  if (!validSignature(req as RawBodyRequest)) {
+    log(
+      `Invalid webhook signature — dropping ${platform} event. ` +
+        (platform === "instagram" && !ENV.IG_APP_SECRET
+          ? "IG_APP_SECRET is not set — Instagram signs with its own app secret."
+          : "Check APP_SECRET / IG_APP_SECRET match the Meta app settings."),
+    );
+    res.sendStatus(403);
+    return;
+  }
   log(`[webhook] object=${body.object} entries=${body.entry?.length ?? 0}`);
   for (const entry of body.entry ?? []) {
     // entry.id = the Page ID (facebook) or IG account ID (instagram) this event belongs to
@@ -134,7 +146,7 @@ async function handleEvent(
       platform,
       accountId,
       store,
-      (rid, text) => sendText(rid, text, accountId),
+      (rid, text) => sendText(rid, text, accountId, platform),
     );
   } catch (err) {
     log(`Failed to generate/send reply for ${senderId}:`, err);
@@ -156,18 +168,19 @@ function tokenFor(accountId: string): string {
   return token;
 }
 
-// ── Send API (works for FB Page and linked IG account) ──────────────
+// ── Send API — Facebook and Instagram use different hosts ───────────
 async function sendText(
   recipientId: string,
   text: string,
   accountId: string,
+  platform: Platform,
 ): Promise<void> {
+  const base = platform === "instagram" ? GRAPH_IG : GRAPH_FB;
   // IG caps messages at 1000 chars — split long replies
   const chunks = text.match(/[\s\S]{1,950}/g) ?? [text];
   for (const chunk of chunks) {
-    // Use /<accountId>/messages (not /me/messages) — Meta docs require PAGE-ID or IGID explicitly
     const r = await fetch(
-      `${GRAPH}/${accountId}/messages?access_token=${encodeURIComponent(tokenFor(accountId))}`,
+      `${base}/${accountId}/messages?access_token=${encodeURIComponent(tokenFor(accountId))}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -181,7 +194,9 @@ async function sendText(
     );
     if (!r.ok) {
       const body = await r.text();
-      log(`Send API error ${r.status}: ${body}`);
+      log(
+        `Send API error ${r.status} (${platform}, account ${accountId}): ${body}`,
+      );
       throw new Error(`Send API ${r.status}`);
     }
   }
@@ -270,9 +285,29 @@ app.get("/admin", async (req: Request, res: Response) => {
     <h3>Flagged for human</h3>
     <table><tr><th>Time (UTC)</th><th>Source</th><th>Reason</th><th>Summary</th></tr>${flagRows}</table>
     <h3>Active users (reset for testing)</h3>
-    <table><tr><th>Sender ID</th><th>Platform</th><th>Messages</th><th>Last active</th><th>Action</th></tr>${userRows}</table>
+    ${
+      users.length === 0
+        ? '<p style="color:#999">No conversations yet.</p>'
+        : `
+    <table><tr><th>Sender ID</th><th>Platform</th><th>Messages</th><th>Last active</th><th>Action</th></tr>${userRows}</table>`
+    }
+    <h3>Manual reset</h3>
+    <form onsubmit="manualReset(event)" style="margin-bottom:32px">
+      <input id="rid" placeholder="Sender ID" style="padding:6px;width:300px;border:1px solid #ddd;border-radius:4px" required />
+      <button type="submit" style="background:#e53e3e;color:#fff;border:none;padding:6px 14px;border-radius:4px;cursor:pointer;margin-left:8px">Reset User</button>
+    </form>
     <script>
       function resetUser(id) {
+        if (!confirm('Reset conversation for ' + id + '?')) return;
+        fetch('/admin/reset-user?key=${esc(req.query.key as string)}', {
+          method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify({sender_id: id})
+        }).then(r => r.json()).then(d => { alert(d.message); location.reload(); });
+      }
+      function manualReset(e) {
+        e.preventDefault();
+        const id = document.getElementById('rid').value.trim();
+        if (!id) return;
         if (!confirm('Reset conversation for ' + id + '?')) return;
         fetch('/admin/reset-user?key=${esc(req.query.key as string)}', {
           method: 'POST', headers: {'Content-Type':'application/json'},
