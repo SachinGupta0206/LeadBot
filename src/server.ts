@@ -5,7 +5,12 @@ import express, { type Request, type Response } from "express";
 import { generateAndSendReply } from "./bot.js";
 import { CONFIG, ENV, PAGE_TOKENS } from "./settings.js";
 import { Store } from "./store.js";
-import type { MetaMessagingEvent, MetaWebhookBody, Platform } from "./types.js";
+import type {
+  MetaMessagingEvent,
+  MetaWebhookBody,
+  Platform,
+  MetaMessage,
+} from "./types.js";
 
 const GRAPH_FB = "https://graph.facebook.com/v23.0";
 const GRAPH_IG = "https://graph.instagram.com/v23.0";
