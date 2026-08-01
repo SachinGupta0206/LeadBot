@@ -96,11 +96,22 @@ app.post("/webhook", (req: Request, res: Response) => {
       log(`[webhook] instagram entry keys: ${Object.keys(entry).join(",")}`);
       log(`[webhook] instagram raw: ${JSON.stringify(entry).slice(0, 500)}`);
     }
+
+    // Facebook / old Instagram API: events in entry.messaging[]
     for (const event of entry.messaging ?? []) {
-      // fire-and-forget: always answer Meta fast (slow webhooks get disabled)
       handleEvent(event, platform, accountId).catch((err) =>
         log("handleEvent error:", err),
       );
+    }
+
+    // Instagram API with Instagram Login: events in entry.changes[].value
+    for (const change of entry.changes ?? []) {
+      if (change.field === "messages" && change.value) {
+        log(`[webhook] instagram changes.messages event`);
+        handleEvent(change.value, platform, accountId).catch((err) =>
+          log("handleEvent error (changes):", err),
+        );
+      }
     }
   }
   res.json({ status: "ok" });

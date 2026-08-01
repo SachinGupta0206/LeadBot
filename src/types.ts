@@ -84,8 +84,10 @@ export interface MetaWebhookBody {
   object?: string;
   entry?: Array<{
     id?: string;
-    messaging?: MetaMessagingEvent[];
-    changes?: unknown[];
     time?: number;
+    // Facebook Page / old Instagram Messaging API
+    messaging?: MetaMessagingEvent[];
+    // Instagram API with Instagram Login uses changes array
+    changes?: Array<{ field?: string; value?: MetaMessagingEvent }>;
   }>;
 }
