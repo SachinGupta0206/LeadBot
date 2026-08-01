@@ -107,7 +107,18 @@ async function handleEvent(
   accountId: string,
 ): Promise<void> {
   const senderId = event.sender?.id;
-  const message = event.message;
+  let message = event.message;
+
+  // Instagram API with Instagram Login sends new messages as message_edit with num_edit=0
+  // Treat these as regular messages
+  if (!message && event.message_edit?.num_edit === 0) {
+    log(
+      `[handleEvent] Instagram message_edit(num_edit=0) treated as new message`,
+    );
+    // Fetch the actual message text via the mid — for now treat as empty trigger
+    message = { mid: event.message_edit.mid, text: undefined } as MetaMessage;
+  }
+
   if (!senderId || !message) return; // delivery receipts, reads, reactions etc.
 
   log(

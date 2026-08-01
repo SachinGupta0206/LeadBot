@@ -76,6 +76,8 @@ export interface MetaMessagingEvent {
   sender?: { id?: string };
   recipient?: { id?: string };
   message?: MetaMessage;
+  message_edit?: { mid?: string; num_edit?: number };
+  timestamp?: number;
 }
 
 export interface MetaWebhookBody {
