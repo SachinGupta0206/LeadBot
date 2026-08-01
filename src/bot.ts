@@ -110,9 +110,11 @@ const WEBHOOKS: Record<CallType, () => string> = {
 /**
  * Format lead data according to requirements:
  * - Phone: Remove country code, keep only 10 digits
- * - Time: Convert natural formats to "Month DD, YYYY at HH:MM AM/PM"
+ * - Time: Parse and separate date and time components
  */
-function formatLeadData(data: LeadData): LeadData {
+function formatLeadData(
+  data: LeadData,
+): LeadData & { preferred_date?: string; preferred_time_only?: string } {
   let phone = data.phone;
 
   // Remove country codes and keep only 10 digits
@@ -127,41 +129,42 @@ function formatLeadData(data: LeadData): LeadData {
 
   let time = data.preferred_time;
   const today = new Date("2026-08-01");
+  let parsedDate = new Date(today);
+  let parsedTime = "2:00 PM"; // Default time
 
   // Simple replacements for common formats
   if (time.toLowerCase().includes("today")) {
-    const dateStr = today.toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-    });
-    time = time.replace(/today/gi, dateStr);
+    parsedDate = new Date(today);
+  } else if (time.toLowerCase().includes("tomorrow")) {
+    parsedDate = new Date(today);
+    parsedDate.setDate(today.getDate() + 1);
   }
 
-  if (time.toLowerCase().includes("tomorrow")) {
-    const tomorrow = new Date(today);
-    tomorrow.setDate(today.getDate() + 1);
-    const dateStr = tomorrow.toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-    });
-    time = time.replace(/tomorrow/gi, dateStr);
+  // Extract time from the input (2pm, 10am, 3:30 PM, etc.)
+  const timeMatch = time.match(/(\d{1,2})(:(\d{2}))?\s*(pm|am)/i);
+  if (timeMatch && timeMatch[1] && timeMatch[4]) {
+    const hour = timeMatch[1];
+    const minute = timeMatch[3] || "00";
+    const ampm = timeMatch[4].toUpperCase();
+    parsedTime = `${hour}:${minute} ${ampm}`;
   }
 
-  // Fix common time formats - lowercase to proper case
-  time = time.replace(/\b(\d{1,2})\s*pm\b/gi, "$1:00 PM");
-  time = time.replace(/\b(\d{1,2})\s*am\b/gi, "$1:00 AM");
-  time = time.replace(/\b(\d{1,2}):(\d{2})\s*pm\b/gi, "$1:$2 PM");
-  time = time.replace(/\b(\d{1,2}):(\d{2})\s*am\b/gi, "$1:$2 AM");
+  // Format separate date and time
+  const formattedDate = parsedDate.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  });
 
-  // Ensure "at" between date and time
-  time = time.replace(/(\d{4})\s+(\d{1,2}:\d{2}\s*(AM|PM))/gi, "$1 at $2");
+  // Full combined format for preferred_time (for backward compatibility)
+  const combinedDateTime = `${formattedDate} at ${parsedTime}`;
 
   return {
     ...data,
     phone,
-    preferred_time: time,
+    preferred_time: combinedDateTime,
+    preferred_date: formattedDate,
+    preferred_time_only: parsedTime,
   };
 }
 
