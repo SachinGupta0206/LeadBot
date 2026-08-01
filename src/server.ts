@@ -165,8 +165,9 @@ async function sendText(
   // IG caps messages at 1000 chars — split long replies
   const chunks = text.match(/[\s\S]{1,950}/g) ?? [text];
   for (const chunk of chunks) {
+    // Use /<accountId>/messages (not /me/messages) — Meta docs require PAGE-ID or IGID explicitly
     const r = await fetch(
-      `${GRAPH}/me/messages?access_token=${encodeURIComponent(tokenFor(accountId))}`,
+      `${GRAPH}/${accountId}/messages?access_token=${encodeURIComponent(tokenFor(accountId))}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
