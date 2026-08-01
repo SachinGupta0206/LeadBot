@@ -86,6 +86,11 @@ app.post("/webhook", (req: Request, res: Response) => {
     log(
       `[webhook] entry.id=${accountId} platform=${platform} messaging_events=${entry.messaging?.length ?? 0}`,
     );
+    // Log full entry for debugging Instagram payload structure
+    if (platform === "instagram") {
+      log(`[webhook] instagram entry keys: ${Object.keys(entry).join(",")}`);
+      log(`[webhook] instagram raw: ${JSON.stringify(entry).slice(0, 500)}`);
+    }
     for (const event of entry.messaging ?? []) {
       // fire-and-forget: always answer Meta fast (slow webhooks get disabled)
       handleEvent(event, platform, accountId).catch((err) =>

@@ -80,5 +80,10 @@ export interface MetaMessagingEvent {
 
 export interface MetaWebhookBody {
   object?: string;
-  entry?: Array<{ id?: string; messaging?: MetaMessagingEvent[] }>;
+  entry?: Array<{
+    id?: string;
+    messaging?: MetaMessagingEvent[];
+    changes?: unknown[];
+    time?: number;
+  }>;
 }
