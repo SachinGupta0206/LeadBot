@@ -145,6 +145,20 @@ async function handleEvent(
 
   // Echo = a message sent BY the page (our bot, or a human agent in the inbox)
   if (message.is_echo) {
+    log(
+      `[DEBUG] Echo message detected - app_id: ${message.app_id}, senderId: ${senderId}, recipientId: ${event.recipient?.id}`,
+    );
+
+    // For Instagram, we can't rely on app_id to distinguish bot vs human messages
+    // Skip pausing for Instagram echoes since Instagram doesn't properly set app_id for bot messages
+    if (platform === "instagram") {
+      log(
+        `[DEBUG] Ignoring Instagram echo - Instagram doesn't set app_id for bot messages`,
+      );
+      return;
+    }
+
+    // For Facebook, use the original logic
     if (!message.app_id) {
       // No app_id → typed by a human in Business Suite → pause bot for this user
       const recipientId = event.recipient?.id;
