@@ -67,9 +67,13 @@ app.post("/webhook", (req: Request, res: Response) => {
   const body = req.body as MetaWebhookBody;
   const platform: Platform =
     body.object === "instagram" ? "instagram" : "facebook";
+  log(`[webhook] object=${body.object} entries=${body.entry?.length ?? 0}`);
   for (const entry of body.entry ?? []) {
     // entry.id = the Page ID (facebook) or IG account ID (instagram) this event belongs to
     const accountId = entry.id ?? "";
+    log(
+      `[webhook] entry.id=${accountId} platform=${platform} messaging_events=${entry.messaging?.length ?? 0}`,
+    );
     for (const event of entry.messaging ?? []) {
       // fire-and-forget: always answer Meta fast (slow webhooks get disabled)
       handleEvent(event, platform, accountId).catch((err) =>
@@ -88,6 +92,10 @@ async function handleEvent(
   const senderId = event.sender?.id;
   const message = event.message;
   if (!senderId || !message) return; // delivery receipts, reads, reactions etc.
+
+  log(
+    `[handleEvent] platform=${platform} accountId=${accountId} senderId=${senderId} is_echo=${message.is_echo ?? false}`,
+  );
 
   if (message.mid && (await store.seenMessage(message.mid))) return; // duplicate delivery
 
@@ -136,6 +144,9 @@ async function handleEvent(
 /** Pick the right access token for the Page / IG account that received the message. */
 function tokenFor(accountId: string): string {
   const token = PAGE_TOKENS[accountId];
+  log(
+    `[tokenFor] accountId=${accountId} found=${!!token} knownIds=${Object.keys(PAGE_TOKENS).join(",")}`,
+  );
   if (!token) {
     throw new Error(
       `No access token configured for account ID ${accountId}. ` +
