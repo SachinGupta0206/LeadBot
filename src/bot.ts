@@ -158,19 +158,19 @@ function formatLeadData(
       // Smart AM/PM detection
       if (hour >= 1 && hour <= 11) {
         // 1-11: Could be AM or PM, assume PM for business hours
-        parsedTime = `${hour}:${minute} PM`;
+        parsedTime = `${hour}:${minute} pm`;
       } else if (hour === 12) {
         // 12: Assume PM (noon)
-        parsedTime = `12:${minute} PM`;
+        parsedTime = `12:${minute} pm`;
       } else if (hour >= 13 && hour <= 23) {
         // 13-23: Convert to 12-hour format PM
-        parsedTime = `${hour - 12}:${minute} PM`;
+        parsedTime = `${hour - 12}:${minute} pm`;
       } else if (hour === 0) {
         // 0: Convert to 12 AM (midnight)
-        parsedTime = `12:${minute} AM`;
+        parsedTime = `12:${minute} am`;
       } else {
         // Default fallback
-        parsedTime = `${hour}:${minute} PM`;
+        parsedTime = `${hour}:${minute} pm`;
       }
     }
   }
