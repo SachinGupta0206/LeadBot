@@ -140,13 +140,39 @@ function formatLeadData(
     parsedDate.setDate(today.getDate() + 1);
   }
 
-  // Extract time from the input (2pm, 10am, 3:30 PM, etc.)
-  const timeMatch = time.match(/(\d{1,2})(:(\d{2}))?\s*(pm|am)/i);
+  // Extract time from the input (2pm, 10am, 3:30 PM, 2, 14, etc.)
+  // First try to find explicit AM/PM
+  let timeMatch = time.match(/(\d{1,2})(:(\d{2}))?\s*(pm|am)/i);
   if (timeMatch && timeMatch[1] && timeMatch[4]) {
     const hour = timeMatch[1];
     const minute = timeMatch[3] || "00";
     const ampm = timeMatch[4].toUpperCase();
     parsedTime = `${hour}:${minute} ${ampm}`;
+  } else {
+    // No AM/PM found, try to extract just numbers (2, 14, 3:30, etc.)
+    timeMatch = time.match(/(\d{1,2})(:(\d{2}))?(?:\s|$)/);
+    if (timeMatch && timeMatch[1]) {
+      let hour = parseInt(timeMatch[1]);
+      const minute = timeMatch[3] || "00";
+
+      // Smart AM/PM detection
+      if (hour >= 1 && hour <= 11) {
+        // 1-11: Could be AM or PM, assume PM for business hours
+        parsedTime = `${hour}:${minute} PM`;
+      } else if (hour === 12) {
+        // 12: Assume PM (noon)
+        parsedTime = `12:${minute} PM`;
+      } else if (hour >= 13 && hour <= 23) {
+        // 13-23: Convert to 12-hour format PM
+        parsedTime = `${hour - 12}:${minute} PM`;
+      } else if (hour === 0) {
+        // 0: Convert to 12 AM (midnight)
+        parsedTime = `12:${minute} AM`;
+      } else {
+        // Default fallback
+        parsedTime = `${hour}:${minute} PM`;
+      }
+    }
   }
 
   // Format separate date and time
