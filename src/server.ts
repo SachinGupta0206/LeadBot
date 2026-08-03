@@ -6,10 +6,10 @@ import { generateAndSendReply } from "./bot.js";
 import { CONFIG, ENV, PAGE_TOKENS } from "./settings.js";
 import { Store } from "./store.js";
 import type {
+  BotSettings,
   MetaMessagingEvent,
   MetaWebhookBody,
   Platform,
-  MetaMessage,
 } from "./types.js";
 
 const GRAPH_FB = "https://graph.facebook.com/v23.0";
@@ -30,6 +30,7 @@ app.use(
     },
   }),
 );
+app.use(express.urlencoded({ extended: true })); // for the /admin settings form
 
 const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 
@@ -117,22 +118,86 @@ app.post("/webhook", (req: Request, res: Response) => {
   res.json({ status: "ok" });
 });
 
+// ── Anti-double-reply: debounce + per-sender lock ────────────────────
+// Customers often send several short messages in a row, and Instagram can
+// deliver the same message through two different event shapes. Instead of
+// replying to each event, we wait DEBOUNCE_MS after the LAST message from a
+// sender and generate exactly ONE reply from the full history. A per-sender
+// lock prevents two generations running in parallel.
+const DEBOUNCE_MS = 4000;
+const pendingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const inFlight = new Set<string>();
+const rerunAfter = new Set<string>();
+
+function scheduleReply(
+  senderId: string,
+  platform: Platform,
+  accountId: string,
+): void {
+  const existing = pendingTimers.get(senderId);
+  if (existing) clearTimeout(existing);
+  pendingTimers.set(
+    senderId,
+    setTimeout(() => {
+      void fireReply(senderId, platform, accountId);
+    }, DEBOUNCE_MS),
+  );
+}
+
+async function fireReply(
+  senderId: string,
+  platform: Platform,
+  accountId: string,
+): Promise<void> {
+  pendingTimers.delete(senderId);
+  if (inFlight.has(senderId)) {
+    // a reply is already being generated — run once more after it finishes
+    rerunAfter.add(senderId);
+    return;
+  }
+  inFlight.add(senderId);
+  try {
+    await generateAndSendReply(
+      senderId,
+      platform,
+      accountId,
+      store,
+      (rid, text) => sendText(rid, text, accountId, platform),
+    );
+  } catch (err) {
+    log(`Failed to generate/send reply for ${senderId}:`, err);
+  } finally {
+    inFlight.delete(senderId);
+    if (rerunAfter.delete(senderId))
+      scheduleReply(senderId, platform, accountId);
+  }
+}
+
 async function handleEvent(
   event: MetaMessagingEvent,
   platform: Platform,
   accountId: string,
 ): Promise<void> {
   const senderId = event.sender?.id;
-  let message = event.message;
+  const message = event.message;
 
-  // Instagram API with Instagram Login sends new messages as message_edit with num_edit=0
-  // Treat these as regular messages
+  // Instagram API with Instagram Login can deliver new messages as message_edit
+  // with num_edit=0 — usually a DUPLICATE of the normal message event. We don't
+  // store any text for it; we only (re)schedule a debounced reply, which is a
+  // no-op if the real message was already handled and answered.
   if (!message && event.message_edit?.num_edit === 0) {
+    if (
+      event.message_edit.mid &&
+      (await store.seenMessage(event.message_edit.mid))
+    )
+      return;
     log(
-      `[handleEvent] Instagram message_edit(num_edit=0) treated as new message`,
+      `[handleEvent] Instagram message_edit(num_edit=0) — scheduling debounced reply only`,
     );
-    // Fetch the actual message text via the mid — for now treat as empty trigger
-    message = { mid: event.message_edit.mid, text: undefined } as MetaMessage;
+    if (senderId && !(await store.isPaused(senderId))) {
+      scheduleReply(senderId, platform, accountId);
+    }
+    return;
   }
 
   if (!senderId || !message) return; // delivery receipts, reads, reactions etc.
@@ -187,17 +252,8 @@ async function handleEvent(
   await store.addMessage(senderId, platform, "user", text);
   log(`[${platform}] ${senderId}: ${text.slice(0, 120)}`);
 
-  try {
-    await generateAndSendReply(
-      senderId,
-      platform,
-      accountId,
-      store,
-      (rid, text) => sendText(rid, text, accountId, platform),
-    );
-  } catch (err) {
-    log(`Failed to generate/send reply for ${senderId}:`, err);
-  }
+  // Debounced: one reply per burst of messages (see scheduleReply above)
+  scheduleReply(senderId, platform, accountId);
 }
 
 /** Pick the right access token for the Page / IG account that received the message. */
@@ -276,6 +332,30 @@ app.post("/admin/reset-user", async (req: Request, res: Response) => {
   });
 });
 
+// ── Save bot settings from the admin form ───────────────────────────
+app.post("/admin/settings", async (req: Request, res: Response) => {
+  if (!ENV.ADMIN_KEY || req.query.key !== ENV.ADMIN_KEY) {
+    res.sendStatus(403);
+    return;
+  }
+  const b = req.body as Record<string, string>;
+  const settings: BotSettings = {
+    persona_name: (b.persona_name ?? "").trim(),
+    intro_line: (b.intro_line ?? "").trim(),
+    business_description: (b.business_description ?? "").trim(),
+    offerings: (b.offerings ?? "").trim(),
+    faqs_text: (b.faqs_text ?? "").trim(),
+    extra_rules: (b.extra_rules ?? "").trim(),
+    tone: (b.tone ?? "").trim(),
+    languages: (b.languages ?? "").trim(),
+  };
+  await store.saveSettings(settings);
+  log("Bot settings updated from /admin");
+  res.redirect(
+    `/admin?key=${encodeURIComponent(req.query.key as string)}&saved=1`,
+  );
+});
+
 // ── Status + admin pages ────────────────────────────────────────────
 const esc = (s: unknown): string =>
   String(s ?? "").replace(
@@ -301,11 +381,12 @@ app.get("/admin", async (req: Request, res: Response) => {
     res.sendStatus(403);
     return;
   }
-  const [stats, leads, flags, users] = await Promise.all([
+  const [stats, leads, flags, users, settings] = await Promise.all([
     store.stats(),
     store.recentLeads(),
     store.recentFlags(),
     store.listUsers(),
+    store.getSettings(),
   ]);
   const fmt = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
   const leadRows = leads
@@ -336,8 +417,39 @@ app.get("/admin", async (req: Request, res: Response) => {
       table{border-collapse:collapse;width:100%;margin-bottom:32px;font-size:14px}
       th,td{border:1px solid #ddd;padding:6px 8px;text-align:left}th{background:#f5f5f5}
     </style></head><body>
-    <h2>${esc(CONFIG.business.name)} — Lead Dashboard</h2>
+    <h2>${esc(CONFIG.business.name)} — Dashboard</h2>
+    ${req.query.saved ? '<p style="background:#d4f7dc;border:1px solid #7bd68f;padding:8px 12px;border-radius:6px">✅ Settings saved — the bot uses them from the next message onward.</p>' : ""}
     <p>Total: ${stats.leads} bookings · ${stats.flags} human flags · ${stats.messages} messages</p>
+
+    <h3>🧠 Bot knowledge &amp; rules <span style="font-weight:normal;font-size:13px;color:#666">(edit and save — no developer needed; empty fields fall back to the built-in defaults)</span></h3>
+    <form method="POST" action="/admin/settings?key=${encodeURIComponent(req.query.key as string)}" style="background:#fafafa;border:1px solid #e2e2e2;border-radius:8px;padding:16px;margin-bottom:32px">
+      <style>
+        .frow{margin-bottom:12px}
+        .frow label{display:block;font-weight:600;font-size:13px;margin-bottom:4px}
+        .frow small{color:#777;font-weight:normal}
+        .frow input,.frow textarea{width:100%;box-sizing:border-box;padding:8px;border:1px solid #ccc;border-radius:5px;font-family:inherit;font-size:14px}
+      </style>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 16px">
+        <div class="frow"><label>Assistant name</label>
+          <input name="persona_name" value="${esc(settings.persona_name)}" placeholder="Priya" /></div>
+        <div class="frow"><label>Tone</label>
+          <input name="tone" value="${esc(settings.tone)}" placeholder="warm, encouraging, professional" /></div>
+      </div>
+      <div class="frow"><label>Intro line <small>— how she introduces herself in the first message. Note: Meta policy expects some hint that it's automated; removing it entirely is at your own risk.</small></label>
+        <input name="intro_line" value="${esc(settings.intro_line)}" placeholder="Hi! Priya this side from Team Svastha 😊 (main aapki virtual assistant hoon)" /></div>
+      <div class="frow"><label>Languages</label>
+        <input name="languages" value="${esc(settings.languages)}" placeholder="English and Hindi/Hinglish — always mirror the customer's latest message" /></div>
+      <div class="frow"><label>About the business <small>— the bot only knows what is written here</small></label>
+        <textarea name="business_description" rows="5" placeholder="(currently using config.yaml default)">${esc(settings.business_description)}</textarea></div>
+      <div class="frow"><label>Programs / offerings</label>
+        <textarea name="offerings" rows="4" placeholder="(currently using config.yaml default)">${esc(settings.offerings)}</textarea></div>
+      <div class="frow"><label>FAQs <small>— one per line, format: Question | Answer</small></label>
+        <textarea name="faqs_text" rows="6" placeholder="What is the price? | Pricing depends on the program — the team explains on the free call.">${esc(settings.faqs_text)}</textarea></div>
+      <div class="frow"><label>Extra rules <small>— anything else the bot must follow, in plain English/Hinglish</small></label>
+        <textarea name="extra_rules" rows="4" placeholder="e.g. During Diwali week, mention the special program. Never promise weight-loss numbers.">${esc(settings.extra_rules)}</textarea></div>
+      <button type="submit" style="background:#1877f2;color:#fff;border:none;padding:8px 20px;border-radius:5px;font-size:15px;cursor:pointer">Save settings</button>
+    </form>
+
     <h3>Recent bookings</h3>
     <table><tr><th>Time (UTC)</th><th>Type</th><th>Source</th><th>Page/IG ID</th><th>Name</th><th>Phone</th><th>Preferred time</th><th>Webhook</th><th>Notes</th></tr>${leadRows}</table>
     <h3>Flagged for human</h3>
