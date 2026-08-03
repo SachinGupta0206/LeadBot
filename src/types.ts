@@ -34,10 +34,27 @@ export interface ChatMessage {
   content: string;
 }
 
+/**
+ * Owner-editable bot settings, stored in MongoDB and edited from /admin.
+ * Anything set here overrides the matching value from config.yaml.
+ */
+export interface BotSettings {
+  persona_name?: string; // e.g. "Priya"
+  intro_line?: string; // how the bot introduces itself in the first message
+  business_description?: string;
+  offerings?: string;
+  faqs_text?: string; // one per line: "Question | Answer"
+  extra_rules?: string; // free-form rules appended to the prompt
+  tone?: string;
+  languages?: string;
+  updated_at?: Date;
+}
+
 export interface LeadData {
   name: string;
   phone: string;
-  preferred_time: string;
+  preferred_time?: string; // sales calls only — support tickets have no callback time
+  issue?: string; // support tickets: what the customer needs help with
   notes?: string;
 }
 

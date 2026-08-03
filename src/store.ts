@@ -1,6 +1,7 @@
 // MongoDB storage: conversation history, dedup, human-pause state, leads, flags.
 import { MongoClient, type Db } from "mongodb";
 import type {
+  BotSettings,
   ChatMessage,
   FlagData,
   FlagDoc,
@@ -161,6 +162,32 @@ export class Store {
       this.db.collection("messages").countDocuments(),
     ]);
     return { leads, flags, messages };
+  }
+
+  // ── Owner-editable bot settings (edited from /admin) ─────────────
+  private settingsCache: { value: BotSettings; at: number } | null = null;
+
+  async getSettings(): Promise<BotSettings> {
+    if (this.settingsCache && Date.now() - this.settingsCache.at < 60_000) {
+      return this.settingsCache.value;
+    }
+    const doc = await this.db
+      .collection<BotSettings & { _id: string }>("settings")
+      .findOne({ _id: "bot" } as never);
+    const value = (doc ?? {}) as BotSettings;
+    this.settingsCache = { value, at: Date.now() };
+    return value;
+  }
+
+  async saveSettings(settings: BotSettings): Promise<void> {
+    await this.db
+      .collection("settings")
+      .updateOne(
+        { _id: "bot" } as never,
+        { $set: { ...settings, updated_at: new Date() } },
+        { upsert: true },
+      );
+    this.settingsCache = null; // take effect immediately
   }
 
   /** Reset a user's conversation history and unpause them (for testing) */
