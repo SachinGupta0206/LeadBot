@@ -111,8 +111,8 @@ export class Store {
     type: "sales" | "support",
     data: LeadData,
     booked: boolean,
-  ): Promise<void> {
-    await this.db.collection("leads").insertOne({
+  ): Promise<string> {
+    const result = await this.db.collection("leads").insertOne({
       sender_id: senderId,
       platform,
       page_id: pageId,
@@ -121,6 +121,18 @@ export class Store {
       booked,
       ts: new Date(),
     });
+    return result.insertedId.toString();
+  }
+
+  /** Update the webhook delivery status for a lead after async dispatch. */
+  async updateLeadWebhookStatus(
+    leadId: string,
+    booked: boolean,
+  ): Promise<void> {
+    const { ObjectId } = await import("mongodb");
+    await this.db
+      .collection("leads")
+      .updateOne({ _id: new ObjectId(leadId) }, { $set: { booked } });
   }
 
   async saveFlag(
