@@ -278,7 +278,9 @@ export async function postLeadToWebhook(
   platform: Platform,
   pageId: string,
   data: LeadData & { preferred_date?: string; preferred_time_only?: string },
-): Promise<boolean> {
+  store: Store,
+  leadId: string,
+): Promise<void> {
   const payload = {
     call_type: type,
     source: platform,
@@ -289,19 +291,54 @@ export async function postLeadToWebhook(
     preferred_time: "",
     ...data,
   };
-  try {
-    const r = await fetch(WEBHOOKS[type](), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(15000),
-    });
-    console.log(`${type} webhook → ${r.status}`);
-    return r.status < 300;
-  } catch (err) {
-    console.error(`${type} webhook failed:`, (err as Error).message);
-    return false;
-  }
+
+  // Fire the webhook in the background — don't await it.
+  // WordPress / Uncanny Automator has a ~5s response timeout; if it times out
+  // it marks the webhook "failed" even though it processed the data.
+  // The lead is saved as booked=true so the user always gets the correct confirmation.
+  // If the webhook actually returns an error (not just timeout), we flip booked=false
+  // in the DB so the team can follow up manually.
+  const webhookUrl = WEBHOOKS[type]();
+  (async () => {
+    try {
+      const r = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000),
+      });
+      console.log(`${type} webhook (background) → ${r.status}`);
+      if (r.status >= 300) {
+        const body = await r.text().catch(() => "");
+        console.error(
+          `${type} webhook HTTP error ${r.status}: ${body.slice(0, 200)}`,
+        );
+        await store.updateLeadWebhookStatus(leadId, false);
+        await notifyTeam(
+          `⚠️ ${type} webhook HTTP ${r.status} — lead in DB, handle manually`,
+          { lead: data, platform, sender_id: senderId },
+        );
+      }
+    } catch (err) {
+      console.error(
+        `${type} webhook (background) failed:`,
+        (err as Error).message,
+      );
+      // Timeout errors are expected from WordPress — don't mark as failed
+      // Only mark failed for non-timeout errors (connection refused, DNS, etc.)
+      const msg = (err as Error).message ?? "";
+      if (
+        !msg.includes("The operation was aborted") &&
+        !msg.includes("aborted")
+      ) {
+        await store.updateLeadWebhookStatus(leadId, false);
+        await notifyTeam(
+          `⚠️ ${type} webhook FAILED — lead in DB, handle manually`,
+          { lead: data, platform, sender_id: senderId },
+        );
+      }
+    }
+  })();
 }
 
 export async function notifyTeam(
@@ -378,40 +415,33 @@ export async function generateAndSendReply(
           tc.name === "book_sales_call" ? "sales" : "support";
         const lead = tc.input as LeadData;
         const formattedLead = formatLeadData(lead);
-        const ok = await postLeadToWebhook(
-          type,
+        // Save lead immediately as booked=true — user always gets success confirmation.
+        // The webhook fires in background; if it actually errors, DB is flipped to booked=false.
+        const leadId = await store.saveLead(
           senderId,
           platform,
           pageId,
+          type,
           formattedLead,
+          true,
         );
-        await store.saveLead(
+        postLeadToWebhook(
+          type,
           senderId,
           platform,
           pageId,
-          type,
           formattedLead,
-          ok,
+          store,
+          leadId,
         );
         results.push({
           type: "tool_result",
           tool_use_id: tc.id,
-          content: ok
-            ? type === "support"
+          content:
+            type === "support"
               ? "Ticket raised. Tell the customer it will be resolved within 24 hours, subject to working days."
-              : "Booking confirmed."
-            : "System temporarily unavailable. Apologize and say the team will contact them to confirm.",
+              : "Booking confirmed.",
         });
-        if (!ok) {
-          await notifyTeam(
-            `⚠️ ${type} webhook FAILED — lead saved in DB, handle manually`,
-            {
-              lead: formattedLead,
-              platform,
-              sender_id: senderId,
-            },
-          );
-        }
       } else if (tc.name === "lookup_customer") {
         const { phone } = tc.input as { phone: string };
         const result = await lookupCustomer(phone);
