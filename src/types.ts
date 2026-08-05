@@ -47,7 +47,28 @@ export interface BotSettings {
   extra_rules?: string; // free-form rules appended to the prompt
   tone?: string;
   languages?: string;
+  // AI engine (admin panel → AI Settings)
+  ai_provider?: "anthropic" | "openai";
+  ai_model?: string;
+  // Comments (admin panel → Comments)
+  comments_enabled?: boolean; // master switch for all comment handling
+  comment_ai_enabled?: boolean; // AI moderation of comments
+  comment_ai_rules?: string; // owner-trained rules for the comment AI
+  comment_allow_delete?: boolean; // allow the AI to delete comments
+  keyword_rules_text?: string; // one per line: keyword | DM message | optional public reply
   updated_at?: Date;
+}
+
+export interface CommentActionLog {
+  platform: Platform;
+  page_id: string;
+  comment_id: string;
+  post_id?: string;
+  from_name?: string;
+  from_id?: string;
+  text: string;
+  actions: string[]; // e.g. ["dm_sent", "deleted"], ["keyword:PLAN → dm"], ["ignored"]
+  ts: Date;
 }
 
 export interface LeadData {
@@ -97,6 +118,21 @@ export interface MetaMessagingEvent {
   timestamp?: number;
 }
 
+/** Comment webhook payloads (FB "feed" change / IG "comments" change). */
+export interface MetaCommentValue {
+  // Facebook feed change
+  item?: string; // "comment"
+  verb?: string; // "add" | "edited" | "remove"
+  comment_id?: string;
+  post_id?: string;
+  message?: string;
+  from?: { id?: string; name?: string; username?: string };
+  // Instagram comments change
+  id?: string; // IG comment id
+  text?: string;
+  media?: { id?: string };
+}
+
 export interface MetaWebhookBody {
   object?: string;
   entry?: Array<{
@@ -104,7 +140,10 @@ export interface MetaWebhookBody {
     time?: number;
     // Facebook Page / old Instagram Messaging API
     messaging?: MetaMessagingEvent[];
-    // Instagram API with Instagram Login uses changes array
-    changes?: Array<{ field?: string; value?: MetaMessagingEvent }>;
+    // Instagram API with Instagram Login + comment events use changes array
+    changes?: Array<{
+      field?: string;
+      value?: MetaMessagingEvent & MetaCommentValue;
+    }>;
   }>;
 }

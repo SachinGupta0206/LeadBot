@@ -1,6 +1,12 @@
-// Claude-powered engine: sales call booking, support tickets, customer lookup, human flag.
-import Anthropic from "@anthropic-ai/sdk";
-
+// AI engine: sales call booking, support tickets, customer lookup, human flag.
+// Provider-neutral — runs on Claude or OpenAI (chosen in admin panel → AI Settings).
+import {
+  DEFAULT_MODELS,
+  generate,
+  type AiProvider,
+  type ToolDef,
+} from "./ai.js";
+import { customerLookupConfigured, lookupCustomer } from "./customer.js";
 import { CONFIG, ENV } from "./settings.js";
 import type { Store } from "./store.js";
 import type {
@@ -10,19 +16,16 @@ import type {
   LeadData,
   Platform,
 } from "./types.js";
-import { customerLookupConfigured, lookupCustomer } from "./customer.js";
-
-const client = new Anthropic({ apiKey: ENV.ANTHROPIC_API_KEY });
 
 type SendText = (recipientId: string, text: string) => Promise<void>;
 
-const TOOLS: Anthropic.Tool[] = [
+const TOOLS: ToolDef[] = [
   {
     name: "book_sales_call",
     description:
       "Book a FREE consultation call for a NEW prospect (someone not yet enrolled in a Svastha program). " +
       "Call ONLY after you have their name, phone number, and preferred time.",
-    input_schema: {
+    schema: {
       type: "object",
       properties: {
         name: { type: "string", description: "Customer's full name" },
@@ -52,7 +55,7 @@ const TOOLS: Anthropic.Tool[] = [
       "Raise a support ticket for an EXISTING Svastha client. Call ONLY after you have their name, " +
       "phone number, and understand their issue. Do NOT ask for a callback time — tickets are " +
       "resolved within 24 hours on working days.",
-    input_schema: {
+    schema: {
       type: "object",
       properties: {
         name: { type: "string", description: "Customer's full name" },
@@ -78,7 +81,7 @@ const TOOLS: Anthropic.Tool[] = [
       "Look up an existing customer in the Svastha app by their registered mobile number, to greet " +
       "them by name and answer questions about their own plan (active plan, expiry date, etc.). " +
       "Use ONLY with a phone number the customer themselves provided in this conversation.",
-    input_schema: {
+    schema: {
       type: "object",
       properties: {
         phone: {
@@ -96,7 +99,7 @@ const TOOLS: Anthropic.Tool[] = [
       "Flag this conversation for a human team member. Use when the customer is upset, has a complaint, " +
       "explicitly asks for a human, or the situation is sensitive or outside your scope. " +
       "After calling this, the bot stops replying to this customer.",
-    input_schema: {
+    schema: {
       type: "object",
       properties: {
         reason: { type: "string", description: "Why a human is needed" },
@@ -190,18 +193,17 @@ function formatPhone(raw: string): string {
   const trimmed = raw.trim();
   const hasPlus = trimmed.startsWith("+");
   let digits = trimmed.replace(/\D/g, "");
-  // Indian formats → bare 10 digits (existing Uncanny Automator recipes expect this)
   if (digits.length === 10 && !hasPlus) return digits;
   if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
   if (digits.length === 11 && digits.startsWith("0")) return digits.slice(1);
-  // International → keep country code, prefixed with +
   return "+" + digits;
 }
 
 /**
- * Format lead data (developer's formatting, kept):
+ * Format lead data:
  * - Phone: Indian numbers reduced to 10 digits; international keep country code
- * - Time: Parse and separate date and time components (sales calls only)
+ * - Time: parsed into clean am/pm strings — preferred_time_only is always
+ *   plain text exactly like "2:00 PM" (uppercase, space before AM/PM)
  */
 export function formatLeadData(
   data: LeadData,
@@ -213,47 +215,41 @@ export function formatLeadData(
   }
 
   const time = data.preferred_time;
-  const today = new Date(); // (was hardcoded to 2026-08-01 — now always the real current date)
+  const today = new Date();
   let parsedDate = new Date(today);
-  let parsedTime = "2:00 PM"; // Default time
+  let hour = 14; // default 2 PM
+  let minute = "00";
 
-  // Simple replacements for common formats
-  if (time.toLowerCase().includes("today")) {
-    parsedDate = new Date(today);
-  } else if (time.toLowerCase().includes("tomorrow")) {
+  if (time.toLowerCase().includes("tomorrow")) {
     parsedDate = new Date(today);
     parsedDate.setDate(today.getDate() + 1);
   }
 
-  // Extract time from the input (2pm, 10am, 3:30 PM, 2, 14, etc.)
-  // First try to find explicit AM/PM
-  let timeMatch = time.match(/(\d{1,2})(:(\d{2}))?\s*(pm|am)/i);
-  if (timeMatch && timeMatch[1] && timeMatch[4]) {
-    const hour = timeMatch[1];
-    const minute = timeMatch[3] || "00";
-    const ampm = timeMatch[4].toUpperCase();
-    parsedTime = `${hour}:${minute} ${ampm}`;
+  // Extract time (2pm, 10am, 3:30 PM, 2, 14, etc.)
+  let m = time.match(/(\d{1,2})(:(\d{2}))?\s*(pm|am)/i);
+  if (m && m[1] && m[4]) {
+    hour = parseInt(m[1]) % 12;
+    if (m[4].toLowerCase() === "pm") hour += 12;
+    minute = m[3] || "00";
   } else {
-    // No AM/PM found, try to extract just numbers (2, 14, 3:30, etc.)
-    timeMatch = time.match(/(\d{1,2})(:(\d{2}))?(?:\s|$)/);
-    if (timeMatch && timeMatch[1]) {
-      const hour = parseInt(timeMatch[1]);
-      const minute = timeMatch[3] || "00";
-
-      // Smart AM/PM detection
-      if (hour >= 1 && hour <= 11) {
-        parsedTime = `${hour}:${minute} pm`;
-      } else if (hour === 12) {
-        parsedTime = `12:${minute} pm`;
-      } else if (hour >= 13 && hour <= 23) {
-        parsedTime = `${hour - 12}:${minute} pm`;
-      } else if (hour === 0) {
-        parsedTime = `12:${minute} am`;
-      } else {
-        parsedTime = `${hour}:${minute} pm`;
-      }
+    m = time.match(/(\d{1,2})(:(\d{2}))?(?:\s|$)/);
+    if (m && m[1]) {
+      const h = parseInt(m[1]);
+      minute = m[3] || "00";
+      if (h >= 1 && h <= 11)
+        hour = h + 12; // 1-11 → assume PM (business hours)
+      else if (h === 12)
+        hour = 12; // noon
+      else if (h >= 13 && h <= 23)
+        hour = h; // 24h format
+      else if (h === 0) hour = 0; // midnight
     }
   }
+
+  // Always render as clean "H:MM AM/PM" — e.g. "2:00 PM"
+  const h12 = hour % 12 === 0 ? 12 : hour % 12;
+  const ampm = hour < 12 ? "AM" : "PM";
+  const parsedTime = `${h12}:${minute} ${ampm}`;
 
   const formattedDate = parsedDate.toLocaleDateString("en-US", {
     year: "numeric",
@@ -261,84 +257,13 @@ export function formatLeadData(
     day: "numeric",
   });
 
-  const combinedDateTime = `${formattedDate} at ${parsedTime}`;
-
   return {
     ...data,
     phone,
-    preferred_time: combinedDateTime,
+    preferred_time: `${formattedDate} at ${parsedTime}`,
     preferred_date: formattedDate,
     preferred_time_only: parsedTime,
   };
-}
-
-export async function postLeadToWebhook(
-  type: CallType,
-  senderId: string,
-  platform: Platform,
-  pageId: string,
-  data: LeadData & { preferred_date?: string; preferred_time_only?: string },
-  store: Store,
-  leadId: string,
-): Promise<void> {
-  const payload = {
-    call_type: type,
-    source: platform,
-    page_id: pageId, // which FB Page / IG account the lead came from
-    sender_id: senderId,
-    timestamp: new Date().toISOString(),
-    // keep preferred_time present (empty for support) so existing Automator recipes don't break
-    preferred_time: "",
-    ...data,
-  };
-
-  // Fire the webhook in the background — don't await it.
-  // WordPress / Uncanny Automator has a ~5s response timeout; if it times out
-  // it marks the webhook "failed" even though it processed the data.
-  // The lead is saved as booked=true so the user always gets the correct confirmation.
-  // If the webhook actually returns an error (not just timeout), we flip booked=false
-  // in the DB so the team can follow up manually.
-  const webhookUrl = WEBHOOKS[type]();
-  (async () => {
-    try {
-      const r = await fetch(webhookUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(30000),
-      });
-      console.log(`${type} webhook (background) → ${r.status}`);
-      if (r.status >= 300) {
-        const body = await r.text().catch(() => "");
-        console.error(
-          `${type} webhook HTTP error ${r.status}: ${body.slice(0, 200)}`,
-        );
-        await store.updateLeadWebhookStatus(leadId, false);
-        await notifyTeam(
-          `⚠️ ${type} webhook HTTP ${r.status} — lead in DB, handle manually`,
-          { lead: data, platform, sender_id: senderId },
-        );
-      }
-    } catch (err) {
-      console.error(
-        `${type} webhook (background) failed:`,
-        (err as Error).message,
-      );
-      // Timeout errors are expected from WordPress — don't mark as failed
-      // Only mark failed for non-timeout errors (connection refused, DNS, etc.)
-      const msg = (err as Error).message ?? "";
-      if (
-        !msg.includes("The operation was aborted") &&
-        !msg.includes("aborted")
-      ) {
-        await store.updateLeadWebhookStatus(leadId, false);
-        await notifyTeam(
-          `⚠️ ${type} webhook FAILED — lead in DB, handle manually`,
-          { lead: data, platform, sender_id: senderId },
-        );
-      }
-    }
-  })();
 }
 
 export async function notifyTeam(
@@ -362,6 +287,77 @@ export async function notifyTeam(
   }
 }
 
+/**
+ * Fire the sales/support webhook in the background — don't await it.
+ *
+ * WordPress / Uncanny Automator has a ~5s response timeout. If it times out it
+ * marks the webhook "failed" in its log, even though the automation ran fine.
+ * By NOT awaiting, we return immediately and tell Claude "Booking confirmed"
+ * so the user always gets the correct response.
+ *
+ * The lead is saved as booked=true before this is called. If the webhook
+ * returns a real HTTP error (not a timeout), we flip booked=false in the DB
+ * so the team can follow up manually from the admin dashboard.
+ * Timeout errors are intentionally ignored — WordPress processed the data.
+ */
+function fireWebhookInBackground(
+  type: CallType,
+  payload: Record<string, unknown>,
+  store: Store,
+  leadId: string,
+  logContext: { platform: Platform; senderId: string; data: LeadData },
+): void {
+  const webhookUrl = WEBHOOKS[type]();
+  (async () => {
+    try {
+      const r = await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(30000),
+      });
+      console.log(`${type} webhook (background) → ${r.status}`);
+      if (r.status >= 300) {
+        const body = await r.text().catch(() => "");
+        console.error(
+          `${type} webhook HTTP error ${r.status}: ${body.slice(0, 200)}`,
+        );
+        await store.updateLeadWebhookStatus(leadId, false);
+        await notifyTeam(
+          `⚠️ ${type} webhook HTTP ${r.status} — lead in DB, handle manually`,
+          {
+            lead: logContext.data,
+            platform: logContext.platform,
+            sender_id: logContext.senderId,
+          },
+        );
+      }
+    } catch (err) {
+      console.error(
+        `${type} webhook (background) failed:`,
+        (err as Error).message,
+      );
+      // Timeout errors are expected from WordPress — don't mark as failed.
+      // Only flag real connectivity errors (connection refused, DNS, etc.)
+      const msg = (err as Error).message ?? "";
+      if (
+        !msg.includes("The operation was aborted") &&
+        !msg.includes("aborted")
+      ) {
+        await store.updateLeadWebhookStatus(leadId, false);
+        await notifyTeam(
+          `⚠️ ${type} webhook FAILED — lead in DB, handle manually`,
+          {
+            lead: logContext.data,
+            platform: logContext.platform,
+            sender_id: logContext.senderId,
+          },
+        );
+      }
+    }
+  })();
+}
+
 export async function generateAndSendReply(
   senderId: string,
   platform: Platform,
@@ -373,50 +369,29 @@ export async function generateAndSendReply(
     store.getHistory(senderId, CONFIG.behavior.history_limit ?? 30),
     store.getSettings(),
   ]);
-  const messages: Anthropic.MessageParam[] = history.map((m) => ({
-    role: m.role,
-    content: m.content,
-  }));
-  if (!messages.length) return;
+  if (!history.length) return;
   // Safety net against double replies: if we already answered the latest
   // customer message (history ends with our reply), don't generate another.
-  if (messages[messages.length - 1]!.role !== "user") return;
+  if (history[history.length - 1]!.role !== "user") return;
 
-  for (let round = 0; round < 4; round++) {
-    const resp = await client.messages.create({
-      model: ENV.CLAUDE_MODEL || "claude-haiku-4-5-20251001",
-      max_tokens: 500,
-      system: buildSystemPrompt(platform, settings),
-      tools: TOOLS,
-      messages,
-    });
+  const provider: AiProvider =
+    settings.ai_provider === "openai" ? "openai" : "anthropic";
+  const model =
+    settings.ai_model?.trim() || ENV.CLAUDE_MODEL || DEFAULT_MODELS[provider];
 
-    const textParts = resp.content
-      .filter((b): b is Anthropic.TextBlock => b.type === "text")
-      .map((b) => b.text);
-    const toolCalls = resp.content.filter(
-      (b): b is Anthropic.ToolUseBlock => b.type === "tool_use",
-    );
+  const reply = await generate({
+    provider,
+    model,
+    system: buildSystemPrompt(platform, settings),
+    history,
+    tools: TOOLS,
+    executeTool: async (name, input) => {
+      if (name === "book_sales_call" || name === "raise_support_ticket") {
+        const type: CallType = name === "book_sales_call" ? "sales" : "support";
+        const formattedLead = formatLeadData(input as unknown as LeadData);
 
-    if (!toolCalls.length) {
-      const reply = textParts.join("\n").trim();
-      if (reply) {
-        await sendText(senderId, reply);
-        await store.addMessage(senderId, platform, "assistant", reply);
-      }
-      return;
-    }
-
-    messages.push({ role: "assistant", content: resp.content });
-    const results: Anthropic.ToolResultBlockParam[] = [];
-    for (const tc of toolCalls) {
-      if (tc.name === "book_sales_call" || tc.name === "raise_support_ticket") {
-        const type: CallType =
-          tc.name === "book_sales_call" ? "sales" : "support";
-        const lead = tc.input as LeadData;
-        const formattedLead = formatLeadData(lead);
         // Save lead immediately as booked=true — user always gets success confirmation.
-        // The webhook fires in background; if it actually errors, DB is flipped to booked=false.
+        // Webhook fires in background; if it returns a real error, DB is flipped to booked=false.
         const leadId = await store.saveLead(
           senderId,
           platform,
@@ -425,33 +400,32 @@ export async function generateAndSendReply(
           formattedLead,
           true,
         );
-        postLeadToWebhook(
-          type,
-          senderId,
+
+        const payload = {
+          call_type: type,
+          source: platform,
+          page_id: pageId,
+          sender_id: senderId,
+          timestamp: new Date().toISOString(),
+          preferred_time: "",
+          ...formattedLead,
+        };
+        fireWebhookInBackground(type, payload, store, leadId, {
           platform,
-          pageId,
-          formattedLead,
-          store,
-          leadId,
-        );
-        results.push({
-          type: "tool_result",
-          tool_use_id: tc.id,
-          content:
-            type === "support"
-              ? "Ticket raised. Tell the customer it will be resolved within 24 hours, subject to working days."
-              : "Booking confirmed.",
+          senderId,
+          data: formattedLead,
         });
-      } else if (tc.name === "lookup_customer") {
-        const { phone } = tc.input as { phone: string };
-        const result = await lookupCustomer(phone);
-        results.push({
-          type: "tool_result",
-          tool_use_id: tc.id,
-          content: JSON.stringify(result),
-        });
-      } else if (tc.name === "flag_for_human") {
-        const flag = tc.input as FlagData;
+
+        return type === "support"
+          ? "Ticket raised. Tell the customer it will be resolved within 24 hours, subject to working days."
+          : "Booking confirmed.";
+      }
+      if (name === "lookup_customer") {
+        const result = await lookupCustomer(String(input.phone ?? ""));
+        return JSON.stringify(result);
+      }
+      if (name === "flag_for_human") {
+        const flag = input as unknown as FlagData;
         await store.pauseUser(senderId, CONFIG.behavior.flag_pause_hours ?? 24);
         await store.saveFlag(senderId, platform, flag);
         await notifyTeam(
@@ -462,22 +436,14 @@ export async function generateAndSendReply(
             ...flag,
           },
         );
-        results.push({
-          type: "tool_result",
-          tool_use_id: tc.id,
-          content:
-            "Conversation flagged. Tell the customer a team member will reply soon, then stop.",
-        });
-      } else {
-        results.push({
-          type: "tool_result",
-          tool_use_id: tc.id,
-          content: "Unknown tool.",
-        });
+        return "Conversation flagged. Tell the customer a team member will reply soon, then stop.";
       }
-    }
-    messages.push({ role: "user", content: results });
-  }
+      return "Unknown tool.";
+    },
+  });
 
-  console.warn(`Tool loop limit reached for ${senderId}`);
+  if (reply) {
+    await sendText(senderId, reply);
+    await store.addMessage(senderId, platform, "assistant", reply);
+  }
 }

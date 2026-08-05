@@ -1,8 +1,9 @@
 // MongoDB storage: conversation history, dedup, human-pause state, leads, flags.
-import { MongoClient, type Db } from "mongodb";
+import { MongoClient, ObjectId, type Db } from "mongodb";
 import type {
   BotSettings,
   ChatMessage,
+  CommentActionLog,
   FlagData,
   FlagDoc,
   LeadData,
@@ -104,6 +105,12 @@ export class Store {
     return !!(row && row.until > new Date());
   }
 
+  /**
+   * Save a lead and return its MongoDB _id string.
+   * The caller saves immediately as booked=true so the user always gets a
+   * success confirmation; the background webhook task calls
+   * updateLeadWebhookStatus to flip it to false on a real delivery failure.
+   */
   async saveLead(
     senderId: string,
     platform: Platform,
@@ -129,7 +136,6 @@ export class Store {
     leadId: string,
     booked: boolean,
   ): Promise<void> {
-    const { ObjectId } = await import("mongodb");
     await this.db
       .collection("leads")
       .updateOne({ _id: new ObjectId(leadId) }, { $set: { booked } });
@@ -200,6 +206,36 @@ export class Store {
         { upsert: true },
       );
     this.settingsCache = null; // take effect immediately
+  }
+
+  // ── Comment engine ────────────────────────────────────────────────
+  async logCommentAction(entry: Omit<CommentActionLog, "ts">): Promise<void> {
+    await this.db
+      .collection("comment_log")
+      .insertOne({ ...entry, ts: new Date() });
+  }
+
+  async recentCommentActions(limit = 100): Promise<CommentActionLog[]> {
+    return this.db
+      .collection<CommentActionLog>("comment_log")
+      .find()
+      .sort({ ts: -1 })
+      .limit(limit)
+      .toArray();
+  }
+
+  /** Full transcript for one user (for the admin Conversations page). */
+  async getTranscript(
+    senderId: string,
+    limit = 200,
+  ): Promise<{ role: Role; content: string; ts: Date }[]> {
+    const rows = await this.db
+      .collection<{ role: Role; content: string; ts: Date }>("messages")
+      .find({ sender_id: senderId })
+      .sort({ ts: -1 })
+      .limit(limit)
+      .toArray();
+    return rows.reverse();
   }
 
   /** Reset a user's conversation history and unpause them (for testing) */
