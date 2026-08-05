@@ -26,6 +26,8 @@ const OPTIONAL = [
   // Svastha app customer lookup (see src/customer.ts for the API contract)
   "CUSTOMER_API_URL",
   "CUSTOMER_API_KEY",
+  // OpenAI (optional — enables the provider switch in the admin panel)
+  "OPENAI_API_KEY",
 ] as const;
 
 type EnvKey = (typeof REQUIRED)[number] | (typeof OPTIONAL)[number];
