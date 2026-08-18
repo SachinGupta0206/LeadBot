@@ -216,18 +216,18 @@ export function formatLeadData(
 
   const time = data.preferred_time;
 
-  // Get current date/time in IST timezone (UTC+5:30)
+  // Get current date in IST timezone (UTC+5:30)
   const now = new Date();
-  const istTime = new Date(
-    now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
-  );
+  const utcTime = now.getTime();
+  const istOffsetMs = 5.5 * 60 * 60 * 1000; // 5 hours 30 minutes in milliseconds
+  const istTime = new Date(utcTime + istOffsetMs);
 
   let parsedDate = new Date(istTime);
   let hour = 14; // default 2 PM
   let minute = "00";
 
   if (time.toLowerCase().includes("tomorrow")) {
-    parsedDate.setDate(istTime.getDate() + 1);
+    parsedDate.setUTCDate(istTime.getUTCDate() + 1);
   }
 
   // Extract time (2pm, 10am, 3:30 PM, 2, 14, etc.)
