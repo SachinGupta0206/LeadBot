@@ -18,8 +18,13 @@ export function adminRouter(store: Store): Router {
           c
         ] as string,
     );
-  const fmt = (d: Date) =>
-    new Date(d).toISOString().slice(0, 16).replace("T", " ");
+  const fmt = (d: Date) => {
+    // Convert to IST (UTC+5:30) for display
+    const date = new Date(d);
+    const istOffsetMs = 5.5 * 60 * 60 * 1000;
+    const istTime = new Date(date.getTime() + istOffsetMs);
+    return istTime.toISOString().slice(0, 16).replace("T", " ");
+  };
 
   // auth for every admin route
   r.use((req, res, next) => {
@@ -128,9 +133,9 @@ export function adminRouter(store: Store): Router {
           <span class="stat"><b>${s.comments_enabled ? "ON" : "OFF"}</b>comment automation</span>
         </div>
         <h3>Recent bookings & tickets</h3>
-        <table><tr><th>Time (UTC)</th><th>Type</th><th>Source</th><th>Page/IG</th><th>Name</th><th>Phone</th><th>Time / Issue</th><th>Webhook</th></tr>${leadRows || "<tr><td colspan=8>None yet</td></tr>"}</table>
+        <table><tr><th>Time (IST)</th><th>Type</th><th>Source</th><th>Page/IG</th><th>Name</th><th>Phone</th><th>Time / Issue</th><th>Webhook</th></tr>${leadRows || "<tr><td colspan=8>None yet</td></tr>"}</table>
         <h3>Flagged for human</h3>
-        <table><tr><th>Time (UTC)</th><th>Source</th><th>Reason</th><th>Summary</th></tr>${flagRows || "<tr><td colspan=4>None yet</td></tr>"}</table>`,
+        <table><tr><th>Time (IST)</th><th>Source</th><th>Reason</th><th>Summary</th></tr>${flagRows || "<tr><td colspan=4>None yet</td></tr>"}</table>`,
       ),
     );
   });
