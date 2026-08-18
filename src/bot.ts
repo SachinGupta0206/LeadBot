@@ -216,18 +216,18 @@ export function formatLeadData(
 
   const time = data.preferred_time;
 
-  // Get current date in IST (India Standard Time)
-  const nowIST = new Date().toLocaleString("en-US", {
-    timeZone: "Asia/Kolkata",
-  });
-  const today = new Date(nowIST);
+  // Get current date/time in IST timezone
+  const now = new Date();
+  const istOffset = 5.5 * 60; // IST is UTC+5:30
+  const utcTime = now.getTime() + now.getTimezoneOffset() * 60000;
+  const istTime = new Date(utcTime + istOffset * 60000);
 
-  let parsedDate = new Date(today);
+  let parsedDate = new Date(istTime);
   let hour = 14; // default 2 PM
   let minute = "00";
 
   if (time.toLowerCase().includes("tomorrow")) {
-    parsedDate.setDate(today.getDate() + 1);
+    parsedDate.setDate(istTime.getDate() + 1);
   }
 
   // Extract time (2pm, 10am, 3:30 PM, 2, 14, etc.)
@@ -251,16 +251,15 @@ export function formatLeadData(
     }
   }
 
-  // Always render as clean "H:MMam/pm" — e.g. "2:00pm"
+  // Render as "H:MM pm" with space before am/pm
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
   const ampm = hour < 12 ? "am" : "pm";
-  const parsedTime = `${h12}:${minute}${ampm}`;
+  const parsedTime = `${h12}:${minute} ${ampm}`;
 
   const formattedDate = parsedDate.toLocaleDateString("en-US", {
     year: "numeric",
     month: "long",
     day: "numeric",
-    timeZone: "Asia/Kolkata",
   });
 
   return {
