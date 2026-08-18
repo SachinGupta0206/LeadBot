@@ -216,11 +216,11 @@ export function formatLeadData(
 
   const time = data.preferred_time;
 
-  // Get current date/time in IST timezone
+  // Get current date/time in IST timezone (UTC+5:30)
   const now = new Date();
-  const istOffset = 5.5 * 60; // IST is UTC+5:30
-  const utcTime = now.getTime() + now.getTimezoneOffset() * 60000;
-  const istTime = new Date(utcTime + istOffset * 60000);
+  const istTime = new Date(
+    now.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }),
+  );
 
   let parsedDate = new Date(istTime);
   let hour = 14; // default 2 PM
