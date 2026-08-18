@@ -215,7 +215,13 @@ export function formatLeadData(
   }
 
   const time = data.preferred_time;
-  const today = new Date();
+
+  // Get current date in IST (India Standard Time)
+  const nowIST = new Date().toLocaleString("en-US", {
+    timeZone: "Asia/Kolkata",
+  });
+  const today = new Date(nowIST);
+
   let parsedDate = new Date(today);
   let hour = 14; // default 2 PM
   let minute = "00";
@@ -254,6 +260,7 @@ export function formatLeadData(
     year: "numeric",
     month: "long",
     day: "numeric",
+    timeZone: "Asia/Kolkata",
   });
 
   return {
