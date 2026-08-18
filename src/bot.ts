@@ -221,7 +221,6 @@ export function formatLeadData(
   let minute = "00";
 
   if (time.toLowerCase().includes("tomorrow")) {
-    parsedDate = new Date(today);
     parsedDate.setDate(today.getDate() + 1);
   }
 
@@ -246,10 +245,10 @@ export function formatLeadData(
     }
   }
 
-  // Always render as clean "H:MM AM/PM" — e.g. "2:00 PM"
+  // Always render as clean "H:MMam/pm" — e.g. "2:00pm"
   const h12 = hour % 12 === 0 ? 12 : hour % 12;
-  const ampm = hour < 12 ? "AM" : "PM";
-  const parsedTime = `${h12}:${minute} ${ampm}`;
+  const ampm = hour < 12 ? "am" : "pm";
+  const parsedTime = `${h12}:${minute}${ampm}`;
 
   const formattedDate = parsedDate.toLocaleDateString("en-US", {
     year: "numeric",
