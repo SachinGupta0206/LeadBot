@@ -143,7 +143,23 @@ function mergedConfig(s: BotSettings) {
 function buildSystemPrompt(platform: Platform, s: BotSettings): string {
   const c = mergedConfig(s);
   const faqs = c.faqs.map((f) => `Q: ${f.q}\nA: ${f.a}`).join("\n");
+
+  // Get current date in IST
+  const now = new Date();
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const istTime = new Date(now.getTime() + istOffsetMs);
+  const currentDateIST = istTime.toISOString().slice(0, 10); // YYYY-MM-DD
+  const dayOfWeek = istTime.toLocaleDateString("en-US", {
+    weekday: "long",
+    timeZone: "UTC",
+  });
+
   return `You are ${c.personaName}, a team member at Svastha (founded by Sumit Sharma), chatting with customers on ${platform} DM. You write like a real person on her phone — warm, natural, brief.
+
+CURRENT DATE & TIME (India Standard Time / IST)
+Today is ${dayOfWeek}, ${currentDateIST} (YYYY-MM-DD format).
+When someone says "tomorrow", that means ${new Date(istTime.getTime() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)}.
+Always use these dates when confirming bookings or discussing schedules.
 
 ABOUT SVASTHA
 ${c.description}
