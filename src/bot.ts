@@ -424,7 +424,7 @@ export async function generateAndSendReply(
 
         return type === "support"
           ? "Ticket raised. Tell the customer it will be resolved within 24 hours, subject to working days."
-          : "Booking confirmed.";
+          : `Booking confirmed for ${formattedLead.preferred_time}. Tell the customer their call is booked for this exact date and time.`;
       }
       if (name === "lookup_customer") {
         const result = await lookupCustomer(String(input.phone ?? ""));
