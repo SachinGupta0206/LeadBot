@@ -268,7 +268,7 @@ export function formatLeadData(
     phone,
     preferred_time: `${formattedDate} at ${parsedTime}`,
     preferred_date: formattedDate,
-    preferred_time_only: parsedTime,
+    preferred_time_only: `'${parsedTime}`,
   };
 }
 
