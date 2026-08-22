@@ -209,6 +209,7 @@ export async function handleCommentEvent(
   } else if (s.comment_ai_enabled) {
     // 2) AI moderation
     let dmUsed = false;
+    let publicReplySent = false;
     const summary = await generate({
       provider: (s.ai_provider as AiProvider) || "anthropic",
       model:
@@ -220,7 +221,8 @@ export async function handleCommentEvent(
       maxRounds: 3,
       executeTool: async (name, input) => {
         if (name === "send_private_dm") {
-          if (dmUsed) return "DM already sent for this comment.";
+          if (dmUsed) return "DM already sent for this comment — do not retry.";
+          dmUsed = true; // mark used regardless of success so AI never retries
           const ok = await privateReplyToComment(
             c.commentId,
             String(input.message ?? ""),
@@ -228,7 +230,6 @@ export async function handleCommentEvent(
             platform,
           );
           if (ok) {
-            dmUsed = ok;
             actions.push("ai: dm sent");
             return "DM sent.";
           }
@@ -237,28 +238,36 @@ export async function handleCommentEvent(
           log(
             `[comment] private reply failed for ${c.commentId} — falling back to public reply`,
           );
+          if (publicReplySent) {
+            actions.push("ai: dm FAILED (public reply already sent)");
+            return "DM failed. Public reply was already posted — do not reply again.";
+          }
           const fallbackOk = await replyToComment(
             c.commentId,
             String(input.message ?? ""),
             accountId,
             platform,
           );
+          if (fallbackOk) publicReplySent = true;
           actions.push(
             fallbackOk
               ? "ai: dm failed → public reply (fallback)"
               : "ai: dm FAILED, public reply fallback also FAILED",
           );
           return fallbackOk
-            ? "Private DM not supported for this comment type — replied publicly instead."
+            ? "Private DM not supported — replied publicly instead. Do NOT call reply_public again."
             : "DM failed and public reply fallback also failed.";
         }
         if (name === "reply_public") {
+          if (publicReplySent)
+            return "Already replied publicly to this comment — do not reply again.";
           const ok = await replyToComment(
             c.commentId,
             String(input.message ?? ""),
             accountId,
             platform,
           );
+          if (ok) publicReplySent = true;
           actions.push(ok ? "ai: public reply" : "ai: public reply FAILED");
           return ok ? "Public reply posted." : "Public reply failed.";
         }
