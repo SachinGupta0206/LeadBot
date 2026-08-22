@@ -163,6 +163,11 @@ DEFAULTS (when the owner's rules don't cover a case)
 ${s.comment_allow_delete ? "" : "- delete_comment is DISABLED by the owner — never call it."}`;
 }
 
+// Module-level in-flight lock: prevents race condition where two simultaneous
+// webhook deliveries both pass the async MongoDB seenMessage check before
+// either one has committed. Cleared after 60 s (restart-safe via MongoDB dedup).
+const processingComments = new Set<string>();
+
 export async function handleCommentEvent(
   value: MetaCommentValue,
   platform: Platform,
@@ -172,7 +177,17 @@ export async function handleCommentEvent(
   const c = normalizeComment(value, platform);
   if (!c) return;
   if (!c.fromId || c.fromId === accountId) return; // our own comment/reply — never react
-  if (await store.seenMessage(`comment:${c.commentId}`)) return; // dedup
+
+  // Fast in-memory lock BEFORE the async MongoDB check to close the race window
+  const lockKey = `${accountId}:${c.commentId}`;
+  if (processingComments.has(lockKey)) {
+    log(`[comment] in-flight duplicate dropped: ${lockKey}`);
+    return;
+  }
+  processingComments.add(lockKey);
+  setTimeout(() => processingComments.delete(lockKey), 60_000);
+
+  if (await store.seenMessage(`comment:${c.commentId}`)) return; // dedup (persistent across restarts)
 
   const s = await store.getSettings();
   if (!s.comments_enabled) return;
