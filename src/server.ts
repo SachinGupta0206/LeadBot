@@ -98,15 +98,47 @@ app.post("/webhook", (req: Request, res: Response) => {
         );
       } else if (change.field === "feed" || change.field === "comments") {
         if (change.value) {
-          handleCommentEvent(change.value, platform, accountId, store).catch(
-            (err) => log("handleCommentEvent error:", err),
-          );
+          handleCommentOnce(change.value, platform, accountId);
         }
       }
     }
   }
   res.json({ status: "ok" });
 });
+
+// ── Comment dedup: in-memory guard against duplicate event deliveries ───────
+// Meta can deliver the same comment via both "feed" and "comments" change fields,
+// or re-send events on retry. We guard at the server level before hitting MongoDB.
+const handlingComments = new Set<string>();
+
+function handleCommentOnce(
+  value: import("./types.js").MetaCommentValue,
+  platform: Platform,
+  accountId: string,
+): void {
+  // Extract comment ID from whichever shape arrives
+  const commentId: string =
+    (value as { comment_id?: string }).comment_id ??
+    (value as { id?: string }).id ??
+    "";
+  if (!commentId) {
+    handleCommentEvent(value, platform, accountId, store).catch((err) =>
+      log("handleCommentEvent error:", err),
+    );
+    return;
+  }
+  const key = `${accountId}:${commentId}`;
+  if (handlingComments.has(key)) {
+    log(`[comment] duplicate delivery ignored for ${key}`);
+    return;
+  }
+  handlingComments.add(key);
+  // Remove after 60 s — enough to absorb Meta retries, won't grow unbounded
+  setTimeout(() => handlingComments.delete(key), 60_000);
+  handleCommentEvent(value, platform, accountId, store).catch((err) =>
+    log("handleCommentEvent error:", err),
+  );
+}
 
 // ── Anti-double-reply: debounce + per-sender lock ────────────────────
 // Customers often send several short messages in a row, and Instagram can

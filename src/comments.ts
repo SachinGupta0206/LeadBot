@@ -227,11 +227,30 @@ export async function handleCommentEvent(
             accountId,
             platform,
           );
-          dmUsed = ok;
-          actions.push(ok ? "ai: dm sent" : "ai: dm FAILED");
-          return ok
-            ? "DM sent."
-            : "DM failed (maybe already used for this comment).";
+          if (ok) {
+            dmUsed = ok;
+            actions.push("ai: dm sent");
+            return "DM sent.";
+          }
+          // Instagram private replies fail on Reels/ads/story comments —
+          // fall back to a public reply so the comment doesn't go unanswered.
+          log(
+            `[comment] private reply failed for ${c.commentId} — falling back to public reply`,
+          );
+          const fallbackOk = await replyToComment(
+            c.commentId,
+            String(input.message ?? ""),
+            accountId,
+            platform,
+          );
+          actions.push(
+            fallbackOk
+              ? "ai: dm failed → public reply (fallback)"
+              : "ai: dm FAILED, public reply fallback also FAILED",
+          );
+          return fallbackOk
+            ? "Private DM not supported for this comment type — replied publicly instead."
+            : "DM failed and public reply fallback also failed.";
         }
         if (name === "reply_public") {
           const ok = await replyToComment(
