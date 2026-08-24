@@ -38,7 +38,8 @@ const TOOLS: ToolDef[] = [
         preferred_time: {
           type: "string",
           description:
-            "Preferred date and time for the call in any natural format (e.g., 'tomorrow 2pm', 'Aug 15 10am', 'next Monday 3:30', etc.). Accept user's natural input.",
+            "Preferred date and time EXACTLY as the user said it (e.g., 'tomorrow 3:30', 'kal 2 baje', 'Aug 15 10am', 'next Monday 3:30 PM'). " +
+            "NEVER convert, normalize, or adjust the time — pass the user's raw words verbatim. Do NOT convert to 24-hour format.",
         },
         notes: {
           type: "string",
@@ -247,24 +248,45 @@ export function formatLeadData(
     parsedDate.setUTCDate(istTime.getUTCDate() + 1);
   }
 
-  // Extract time (2pm, 10am, 3:30 PM, 2, 14, etc.)
-  let m = time.match(/(\d{1,2})(:(\d{2}))?\s*(pm|am)/i);
-  if (m && m[1] && m[4]) {
+  // Extract time (2pm, 10am, 3:30 PM, 2, 14, 3.30, etc.)
+  // First try explicit am/pm format: "3:30 pm", "10am"
+  let m = time.match(/(\d{1,2})[:.](\d{2})\s*(pm|am)/i);
+  if (m && m[1] && m[3]) {
     hour = parseInt(m[1]) % 12;
-    if (m[4].toLowerCase() === "pm") hour += 12;
-    minute = m[3] || "00";
+    if (m[3].toLowerCase() === "pm") hour += 12;
+    minute = m[2] || "00";
   } else {
-    m = time.match(/(\d{1,2})(:(\d{2}))?(?:\s|$)/);
-    if (m && m[1]) {
-      const h = parseInt(m[1]);
-      minute = m[3] || "00";
-      if (h >= 1 && h <= 11)
-        hour = h + 12; // 1-11 → assume PM (business hours)
-      else if (h === 12)
-        hour = 12; // noon
-      else if (h >= 13 && h <= 23)
-        hour = h; // 24h format
-      else if (h === 0) hour = 0; // midnight
+    // Try am/pm without minutes: "3pm", "10 am"
+    const mShort = time.match(/\b(\d{1,2})\s*(pm|am)\b/i);
+    if (mShort && mShort[1] && mShort[2]) {
+      hour = parseInt(mShort[1]) % 12;
+      if (mShort[2].toLowerCase() === "pm") hour += 12;
+      minute = "00";
+    } else {
+      // No am/pm — try "H:MM" or "H.MM" (colon or dot separator)
+      const mColon = time.match(/\b(\d{1,2})[:.](\d{2})\b/);
+      if (mColon && mColon[1]) {
+        const h = parseInt(mColon[1]);
+        minute = mColon[2] || "00";
+        if (h >= 13 && h <= 23)
+          hour = h; // unambiguous 24h format (e.g. 17:30)
+        else if (h === 0)
+          hour = 0; // midnight
+        else if (h === 12)
+          hour = 12; // noon
+        else hour = h + 12; // 1–11 → assume PM (business hours)
+      } else {
+        // Bare hour only: "3", "10"
+        const mBare = time.match(/\b(\d{1,2})\b/);
+        if (mBare && mBare[1]) {
+          const h = parseInt(mBare[1]);
+          minute = "00";
+          if (h >= 13 && h <= 23) hour = h;
+          else if (h === 0) hour = 0;
+          else if (h === 12) hour = 12;
+          else hour = h + 12; // assume PM
+        }
+      }
     }
   }
 
@@ -277,6 +299,7 @@ export function formatLeadData(
     year: "numeric",
     month: "long",
     day: "numeric",
+    timeZone: "UTC",
   });
 
   return {
