@@ -6,7 +6,20 @@ import { CONFIG, ENV } from "./settings.js";
 import type { Store } from "./store.js";
 import type { BotSettings } from "./types.js";
 
-export function adminRouter(store: Store): Router {
+export interface HealthState {
+  lastWebhookAt: Date | null;
+  lastReplySentAt: Date | null;
+  lastErrorAt: Date | null;
+  lastError: string;
+  repliesSent: number;
+  replyFailures: number;
+  tokenStatus: Record<
+    string,
+    { ok: boolean; error?: string; checkedAt: string }
+  >;
+}
+
+export function adminRouter(store: Store, health?: HealthState): Router {
   const r = Router();
   r.use(express.urlencoded({ extended: true }));
 
@@ -37,6 +50,7 @@ export function adminRouter(store: Store): Router {
 
   const NAV: Array<[string, string]> = [
     ["/admin", "📊 Dashboard"],
+    ["/admin/health", "❤️ Health"],
     ["/admin/conversations", "💬 Conversations"],
     ["/admin/comments", "📝 Comments"],
     ["/admin/automations", "⚡ Automations"],
@@ -136,6 +150,60 @@ export function adminRouter(store: Store): Router {
         <table><tr><th>Time (IST)</th><th>Type</th><th>Source</th><th>Page/IG</th><th>Name</th><th>Phone</th><th>Time / Issue</th><th>Webhook</th></tr>${leadRows || "<tr><td colspan=8>None yet</td></tr>"}</table>
         <h3>Flagged for human</h3>
         <table><tr><th>Time (IST)</th><th>Source</th><th>Reason</th><th>Summary</th></tr>${flagRows || "<tr><td colspan=4>None yet</td></tr>"}</table>`,
+      ),
+    );
+  });
+
+  // ── Health ────────────────────────────────────────────────────────
+  r.get("/admin/health", async (req: Request, res: Response) => {
+    const dbOk = await store.ping();
+    const pending = dbOk ? await store.pendingReplyCount() : -1;
+    const h = health;
+    const ago = (d: Date | null | undefined) => {
+      if (!d) return "never";
+      const mins = Math.round((Date.now() - new Date(d).getTime()) / 60000);
+      return mins < 1
+        ? "just now"
+        : mins < 60
+          ? `${mins} min ago`
+          : `${Math.round(mins / 60)} h ago`;
+    };
+    const tokenRows = Object.entries(h?.tokenStatus ?? {})
+      .map(
+        ([id, t]) =>
+          `<tr><td>${esc(id)}</td><td>${t.ok ? "✅ working" : "❌ NOT WORKING"}</td><td>${esc(t.error ?? "")}</td><td>${esc(t.checkedAt.slice(0, 16).replace("T", " "))}</td></tr>`,
+      )
+      .join("");
+    const warn: string[] = [];
+    if (!dbOk) warn.push("Database is not reachable — the bot cannot reply.");
+    if (Object.values(h?.tokenStatus ?? {}).some((t) => !t.ok))
+      warn.push(
+        "One or more Meta access tokens are not working — regenerate them in the Meta app and update PAGE_TOKENS.",
+      );
+    if (pending > 20)
+      warn.push(
+        `${pending} replies are queued — the AI or Meta may be failing.`,
+      );
+    res.send(
+      page(
+        req,
+        "/admin/health",
+        "Health",
+        `${warn.length ? `<div style="background:#ffe8e8;border:1px solid #ffb3b3;padding:10px 14px;border-radius:8px;margin-bottom:14px"><b>⚠️ Attention</b><ul style="margin:6px 0 0 18px">${warn.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : `<div class="ok">✅ Everything looks healthy.</div>`}
+        <div>
+          <span class="stat"><b>${dbOk ? "✅" : "❌"}</b>database</span>
+          <span class="stat"><b>${h?.repliesSent ?? 0}</b>replies sent</span>
+          <span class="stat"><b>${h?.replyFailures ?? 0}</b>failed attempts</span>
+          <span class="stat"><b>${pending < 0 ? "?" : pending}</b>queued now</span>
+        </div>
+        <table>
+          <tr><th>Last message received from Meta</th><td>${esc(ago(h?.lastWebhookAt))}</td></tr>
+          <tr><th>Last reply sent</th><td>${esc(ago(h?.lastReplySentAt))}</td></tr>
+          <tr><th>Last error</th><td>${h?.lastError ? esc(h.lastError) + " (" + esc(ago(h.lastErrorAt)) + ")" : "none"}</td></tr>
+        </table>
+        <h3>Meta access tokens</h3>
+        <table><tr><th>Page / IG account ID</th><th>Status</th><th>Error</th><th>Checked (UTC)</th></tr>${tokenRows || "<tr><td colspan=4>Not checked yet — refresh in a minute.</td></tr>"}</table>
+        <p style="color:#777;font-size:13px">Tokens are re-checked every 6 hours and on restart. If one stops working, your team also gets a notification. Instagram tokens expire about every 60 days — that is the most common reason replies stop.</p>`,
       ),
     );
   });

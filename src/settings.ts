@@ -28,6 +28,9 @@ const OPTIONAL = [
   "CUSTOMER_API_KEY",
   // OpenAI (optional — enables the provider switch in the admin panel)
   "OPENAI_API_KEY",
+  // Public URL of this service; enables the keep-alive self-ping on hosting
+  // tiers that sleep when idle (a sleeping app misses Meta webhooks).
+  "SELF_URL",
 ] as const;
 
 type EnvKey = (typeof REQUIRED)[number] | (typeof OPTIONAL)[number];

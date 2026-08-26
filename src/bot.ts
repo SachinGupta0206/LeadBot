@@ -206,6 +206,42 @@ const WEBHOOKS: Record<CallType, () => string> = {
   support: () => ENV.SUPPORT_WEBHOOK_URL,
 };
 
+/**
+ * Post lead data to a webhook synchronously and return success/failure.
+ * Used for direct calls; see also fireWebhookInBackground for the
+ * fire-and-forget variant used inside generateAndSendReply.
+ */
+export async function postLeadToWebhook(
+  type: CallType,
+  senderId: string,
+  platform: Platform,
+  pageId: string,
+  data: LeadData & { preferred_date?: string; preferred_time_only?: string },
+): Promise<boolean> {
+  const payload = {
+    call_type: type,
+    source: platform,
+    page_id: pageId,
+    sender_id: senderId,
+    timestamp: new Date().toISOString(),
+    preferred_time: "",
+    ...data,
+  };
+  try {
+    const r = await fetch(WEBHOOKS[type](), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15000),
+    });
+    console.log(`${type} webhook → ${r.status}`);
+    return r.status < 300;
+  } catch (err) {
+    console.error(`${type} webhook failed:`, (err as Error).message);
+    return false;
+  }
+}
+
 /** Normalize phone: Indian numbers → 10 digits; international numbers keep country code. */
 function formatPhone(raw: string): string {
   const trimmed = raw.trim();
@@ -419,10 +455,17 @@ export async function generateAndSendReply(
   // customer message (history ends with our reply), don't generate another.
   if (history[history.length - 1]!.role !== "user") return;
 
+  // OpenAI is the default provider; switch to Claude in admin panel → AI Settings.
+  // Falls back to Claude automatically if no OpenAI key is configured.
+  const configured: AiProvider =
+    settings.ai_provider === "anthropic" ? "anthropic" : "openai";
   const provider: AiProvider =
-    settings.ai_provider === "openai" ? "openai" : "anthropic";
+    configured === "openai" && !ENV.OPENAI_API_KEY ? "anthropic" : configured;
   const model =
-    settings.ai_model?.trim() || ENV.CLAUDE_MODEL || DEFAULT_MODELS[provider];
+    settings.ai_model?.trim() ||
+    (provider === "anthropic"
+      ? ENV.CLAUDE_MODEL || DEFAULT_MODELS.anthropic
+      : DEFAULT_MODELS.openai);
 
   const reply = await generate({
     provider,

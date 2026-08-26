@@ -114,3 +114,67 @@ export async function deleteComment(
 ): Promise<boolean> {
   return graphCall("DELETE", `${baseFor(platform)}/${commentId}`, accountId);
 }
+
+/**
+ * Check that an account's access token still works.
+ * Meta Page tokens and Instagram long-lived tokens expire (IG: ~60 days) — an
+ * expired token means the bot goes silent, which is why we monitor this.
+ */
+export async function validateToken(
+  accountId: string,
+  platform: Platform,
+): Promise<{ ok: boolean; error?: string }> {
+  let token: string;
+  try {
+    token = tokenFor(accountId);
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+  try {
+    const r = await fetch(
+      `${baseFor(platform)}/me?fields=id&access_token=${encodeURIComponent(token)}`,
+      { signal: AbortSignal.timeout(10000) },
+    );
+    if (r.ok) return { ok: true };
+    const body = await r.text();
+    return { ok: false, error: `${r.status}: ${body.slice(0, 200)}` };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
+/** Refresh an Instagram long-lived token (valid 60 days, refreshable after 24h). */
+export async function refreshInstagramToken(
+  accountId: string,
+): Promise<{
+  ok: boolean;
+  token?: string;
+  expiresInDays?: number;
+  error?: string;
+}> {
+  try {
+    const token = tokenFor(accountId);
+    const r = await fetch(
+      `${GRAPH_IG}/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(token)}`,
+      { signal: AbortSignal.timeout(10000) },
+    );
+    if (!r.ok)
+      return {
+        ok: false,
+        error: `${r.status}: ${(await r.text()).slice(0, 200)}`,
+      };
+    const data = (await r.json()) as {
+      access_token?: string;
+      expires_in?: number;
+    };
+    return {
+      ok: Boolean(data.access_token),
+      token: data.access_token,
+      expiresInDays: data.expires_in
+        ? Math.round(data.expires_in / 86400)
+        : undefined,
+    };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+}
