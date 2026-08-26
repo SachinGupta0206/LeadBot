@@ -34,6 +34,15 @@ export class Store {
       .collection("paused")
       .createIndex({ sender_id: 1 }, { unique: true });
     await this.db.collection("leads").createIndex({ ts: -1 });
+    // own-message echoes: keep 30 min, then auto-expire
+    await this.db
+      .collection("outgoing_echo")
+      .createIndex({ ts: 1 }, { expireAfterSeconds: 1800 });
+    await this.db
+      .collection("outgoing_echo")
+      .createIndex({ recipient_id: 1, key: 1 });
+    // durable reply queue
+    await this.db.collection("pending_replies").createIndex({ due_at: 1 });
     console.log(`MongoDB connected (db: ${this.dbName})`);
   }
 
@@ -275,5 +284,169 @@ export class Store {
       .toArray() as Promise<
       { sender_id: string; platform: string; count: number; last: Date }[]
     >;
+  }
+
+  async ping(): Promise<boolean> {
+    try {
+      await this.db.command({ ping: 1 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ── Own-message echo tracking ─────────────────────────────────────
+  // Meta does not reliably set `app_id` on echoes of messages OUR app sent.
+  // Without this, the bot mistakes its own reply for "a human replied" and
+  // pauses itself for 12h — the #1 cause of replies stopping. We record every
+  // outgoing reply and ignore echoes that match one.
+  private static echoKey(text: string): string {
+    return text.replace(/\s+/g, " ").trim().slice(0, 300).toLowerCase();
+  }
+
+  async recordOutgoing(recipientId: string, text: string): Promise<void> {
+    await this.db.collection("outgoing_echo").insertOne({
+      recipient_id: recipientId,
+      key: Store.echoKey(text),
+      ts: new Date(),
+    });
+  }
+
+  async isOwnEcho(recipientId: string, text: string): Promise<boolean> {
+    const row = await this.db.collection("outgoing_echo").findOne({
+      recipient_id: recipientId,
+      key: Store.echoKey(text),
+    });
+    return Boolean(row);
+  }
+
+  // ── Durable reply queue (survives restarts / retries failures) ────
+  /** Queue (or re-arm) a reply for this sender, due after debounceMs. */
+  async enqueueReply(
+    senderId: string,
+    platform: Platform,
+    pageId: string,
+    debounceMs: number,
+  ): Promise<void> {
+    await this.db.collection("pending_replies").updateOne(
+      { _id: senderId as never },
+      {
+        $set: {
+          sender_id: senderId,
+          platform,
+          page_id: pageId,
+          due_at: new Date(Date.now() + debounceMs),
+          locked_until: null,
+        },
+        $setOnInsert: { attempts: 0, created_at: new Date() },
+      },
+      { upsert: true },
+    );
+  }
+
+  /** Atomically claim one due job (lock prevents double-processing). */
+  async claimDueReply(lockMs = 120_000): Promise<{
+    sender_id: string;
+    platform: Platform;
+    page_id: string;
+    attempts: number;
+  } | null> {
+    const now = new Date();
+    const doc = await this.db.collection("pending_replies").findOneAndUpdate(
+      {
+        due_at: { $lte: now },
+        $or: [{ locked_until: null }, { locked_until: { $lte: now } }],
+      },
+      { $set: { locked_until: new Date(Date.now() + lockMs) } },
+      { sort: { due_at: 1 }, returnDocument: "after" },
+    );
+    const d = (doc as unknown as { value?: unknown }) ?? null;
+    const value = (
+      d && "value" in (d as object) ? (d as { value: unknown }).value : doc
+    ) as {
+      sender_id: string;
+      platform: Platform;
+      page_id: string;
+      attempts?: number;
+    } | null;
+    if (!value?.sender_id) return null;
+    return {
+      sender_id: value.sender_id,
+      platform: value.platform,
+      page_id: value.page_id,
+      attempts: value.attempts ?? 0,
+    };
+  }
+
+  async completeReply(senderId: string): Promise<void> {
+    await this.db
+      .collection("pending_replies")
+      .deleteOne({ _id: senderId as never });
+  }
+
+  /** Reschedule with backoff; give up (and report) after maxAttempts. */
+  async failReply(senderId: string, maxAttempts = 5): Promise<number> {
+    const backoffMs = [15_000, 60_000, 300_000, 900_000, 1_800_000];
+    const doc = await this.db
+      .collection<{ attempts?: number }>("pending_replies")
+      .findOne({ _id: senderId as never });
+    const attempts = (doc?.attempts ?? 0) + 1;
+    if (attempts >= maxAttempts) {
+      await this.db
+        .collection("pending_replies")
+        .deleteOne({ _id: senderId as never });
+      return attempts;
+    }
+    await this.db.collection("pending_replies").updateOne(
+      { _id: senderId as never },
+      {
+        $set: {
+          attempts,
+          due_at: new Date(Date.now() + (backoffMs[attempts - 1] ?? 1_800_000)),
+          locked_until: null,
+        },
+      },
+    );
+    return attempts;
+  }
+
+  async pendingReplyCount(): Promise<number> {
+    return this.db.collection("pending_replies").countDocuments();
+  }
+
+  /**
+   * Safety net: conversations whose last message is from the customer and older
+   * than `olderThanMs`, with nothing queued — i.e. a reply was silently lost.
+   */
+  async findUnansweredConversations(
+    olderThanMs = 90_000,
+    limit = 25,
+  ): Promise<{ sender_id: string; platform: Platform }[]> {
+    const cutoff = new Date(Date.now() - olderThanMs);
+    const rows = await this.db
+      .collection("messages")
+      .aggregate([
+        { $sort: { ts: -1 } },
+        {
+          $group: {
+            _id: "$sender_id",
+            role: { $first: "$role" },
+            platform: { $first: "$platform" },
+            last: { $first: "$ts" },
+          },
+        },
+        {
+          $match: {
+            role: "user",
+            last: { $lt: cutoff, $gt: new Date(Date.now() - 6 * 3600_000) },
+          },
+        },
+        { $limit: limit },
+      ])
+      .toArray();
+    return rows.map((r) => ({
+      sender_id: String(r._id),
+      platform: (r.platform as Platform) ?? "facebook",
+    }));
   }
 }
