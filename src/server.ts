@@ -35,12 +35,10 @@ export const health = {
 process.on("unhandledRejection", (reason) => {
   health.lastErrorAt = new Date();
   health.lastError = `unhandledRejection: ${String(reason).slice(0, 300)}`;
-  log("⚠️ Unhandled rejection (kept alive):", reason);
 });
 process.on("uncaughtException", (err) => {
   health.lastErrorAt = new Date();
   health.lastError = `uncaughtException: ${(err as Error).message}`;
-  log("⚠️ Uncaught exception (kept alive):", err);
 });
 
 interface RawBodyRequest extends Request {
@@ -100,16 +98,9 @@ app.post("/webhook", (req: Request, res: Response) => {
     const platform: Platform =
       body.object === "instagram" ? "instagram" : "facebook";
     if (!validSignature(req as RawBodyRequest)) {
-      log(
-        `Invalid webhook signature — dropping ${platform} event. ` +
-          (platform === "instagram" && !ENV.IG_APP_SECRET
-            ? "IG_APP_SECRET is not set — Instagram signs with its own app secret."
-            : "Check APP_SECRET / IG_APP_SECRET match the Meta app settings."),
-      );
       return;
     }
     health.lastWebhookAt = new Date();
-    log(`[webhook] object=${body.object} entries=${body.entry?.length ?? 0}`);
 
     for (const entry of body.entry ?? []) {
       // entry.id = the Page ID (facebook) or IG account ID (instagram) this event belongs to
@@ -313,16 +304,16 @@ async function handleEvent(
 // token = total silence, so we check on boot and every 6h and alert the team.
 async function checkTokens(): Promise<void> {
   for (const accountId of Object.keys(PAGE_TOKENS)) {
-    // We don't know the platform from the ID alone; try Instagram first, then Facebook.
-    const ig = await validateToken(accountId, "instagram");
-    const result = ig.ok ? ig : await validateToken(accountId, "facebook");
+    // Try Facebook first (page ID lookup), then Instagram if that fails.
+    // Using /me on Facebook requires pages_read_engagement — using /{id}?fields=id avoids that.
+    const fb = await validateToken(accountId, "facebook");
+    const result = fb.ok ? fb : await validateToken(accountId, "instagram");
     health.tokenStatus[accountId] = {
       ok: result.ok,
       error: result.error,
       checkedAt: new Date().toISOString(),
     };
     if (!result.ok) {
-      log(`⚠️ Access token problem for account ${accountId}: ${result.error}`);
       await notifyTeam(
         `⚠️ Svastha bot: access token for account ${accountId} is not working — the bot cannot reply on that Page/IG account. Regenerate the token in the Meta app and update PAGE_TOKENS. (${result.error?.slice(0, 160)})`,
         { account_id: accountId },
@@ -372,10 +363,6 @@ async function boot(): Promise<void> {
       await store.init();
       break;
     } catch (err) {
-      log(
-        `MongoDB connection failed (attempt ${attempt}):`,
-        (err as Error).message,
-      );
       if (attempt >= 10) {
         console.error("Giving up on MongoDB after 10 attempts.");
         process.exit(1);

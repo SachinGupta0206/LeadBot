@@ -131,10 +131,13 @@ export async function validateToken(
     return { ok: false, error: (err as Error).message };
   }
   try {
-    const r = await fetch(
-      `${baseFor(platform)}/me?fields=id&access_token=${encodeURIComponent(token)}`,
-      { signal: AbortSignal.timeout(10000) },
-    );
+    // For Facebook Pages: use /{page-id}?fields=id (doesn't need pages_read_engagement)
+    // For Instagram: use /me?fields=id on the IG graph base
+    const url =
+      platform === "facebook"
+        ? `${GRAPH_FB}/${accountId}?fields=id&access_token=${encodeURIComponent(token)}`
+        : `${GRAPH_IG}/me?fields=id&access_token=${encodeURIComponent(token)}`;
+    const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
     if (r.ok) return { ok: true };
     const body = await r.text();
     return { ok: false, error: `${r.status}: ${body.slice(0, 200)}` };
@@ -144,9 +147,7 @@ export async function validateToken(
 }
 
 /** Refresh an Instagram long-lived token (valid 60 days, refreshable after 24h). */
-export async function refreshInstagramToken(
-  accountId: string,
-): Promise<{
+export async function refreshInstagramToken(accountId: string): Promise<{
   ok: boolean;
   token?: string;
   expiresInDays?: number;
