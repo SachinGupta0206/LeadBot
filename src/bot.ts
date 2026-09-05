@@ -282,6 +282,79 @@ export function formatLeadData(
 
   if (time.toLowerCase().includes("tomorrow")) {
     parsedDate.setUTCDate(istTime.getUTCDate() + 1);
+  } else {
+    // Try to parse a specific date from the string, e.g. "7th Sep", "Sept 7", "7 September", "Aug 15", "15/8", "2025-08-15"
+    const MONTHS: Record<string, number> = {
+      jan: 0,
+      feb: 1,
+      mar: 2,
+      apr: 3,
+      may: 4,
+      jun: 5,
+      jul: 6,
+      aug: 7,
+      sep: 8,
+      oct: 9,
+      nov: 10,
+      dec: 11,
+      january: 0,
+      february: 1,
+      march: 2,
+      april: 3,
+      june: 5,
+      july: 6,
+      august: 7,
+      september: 8,
+      october: 9,
+      november: 10,
+      december: 11,
+    };
+
+    // "7th Sep", "7 September", "7 sep 2025" — day first, then month
+    const mDayMonth = time.match(
+      /\b(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)(?:\s+(\d{4}))?\b/i,
+    );
+    // "Sep 7", "August 15 2025" — month first, then day
+    const mMonthDay = time.match(
+      /\b([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s+(\d{4}))?\b/i,
+    );
+    // "DD/MM" or "DD/MM/YYYY"
+    const mSlash = time.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\b/);
+    // ISO-style "YYYY-MM-DD"
+    const mISO = time.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+
+    let specificDay: number | null = null;
+    let specificMonth: number | null = null;
+    let specificYear: number | null = null;
+
+    if (mISO) {
+      specificYear = parseInt(mISO[1]!);
+      specificMonth = parseInt(mISO[2]!) - 1;
+      specificDay = parseInt(mISO[3]!);
+    } else if (mSlash) {
+      specificDay = parseInt(mSlash[1]!);
+      specificMonth = parseInt(mSlash[2]!) - 1;
+      if (mSlash[3]) specificYear = parseInt(mSlash[3]);
+    } else if (mDayMonth) {
+      const monthKey = mDayMonth[2]!.toLowerCase().slice(0, 3);
+      if (monthKey in MONTHS) {
+        specificDay = parseInt(mDayMonth[1]!);
+        specificMonth = MONTHS[monthKey]!;
+        if (mDayMonth[3]) specificYear = parseInt(mDayMonth[3]);
+      }
+    } else if (mMonthDay) {
+      const monthKey = mMonthDay[1]!.toLowerCase().slice(0, 3);
+      if (monthKey in MONTHS) {
+        specificMonth = MONTHS[monthKey]!;
+        specificDay = parseInt(mMonthDay[2]!);
+        if (mMonthDay[3]) specificYear = parseInt(mMonthDay[3]);
+      }
+    }
+
+    if (specificDay !== null && specificMonth !== null) {
+      const year = specificYear ?? istTime.getUTCFullYear();
+      parsedDate = new Date(Date.UTC(year, specificMonth, specificDay));
+    }
   }
 
   // Extract time (2pm, 10am, 3:30 PM, 2, 14, 3.30, etc.)
