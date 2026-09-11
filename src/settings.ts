@@ -31,6 +31,11 @@ const OPTIONAL = [
   // Public URL of this service; enables the keep-alive self-ping on hosting
   // tiers that sleep when idle (a sleeping app misses Meta webhooks).
   "SELF_URL",
+  // Shared brain (see src/brain.ts). With these unset the bot runs off config.yaml
+  // exactly as before; with them set, its prompt comes from the published brain.
+  "BRAIN_URL",
+  "BRAIN_API_KEY",
+  "BRAIN_CHANNEL",
 ] as const;
 
 type EnvKey = (typeof REQUIRED)[number] | (typeof OPTIONAL)[number];

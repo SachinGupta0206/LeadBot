@@ -6,6 +6,7 @@ import {
   type AiProvider,
   type ToolDef,
 } from "./ai.js";
+import { getBrain, renderBrainPrompt } from "./brain.js";
 import { customerLookupConfigured, lookupCustomer } from "./customer.js";
 import { CONFIG, ENV } from "./settings.js";
 import type { Store } from "./store.js";
@@ -143,6 +144,26 @@ function mergedConfig(s: BotSettings) {
 
 function buildSystemPrompt(platform: Platform, s: BotSettings): string {
   const c = mergedConfig(s);
+
+  // The shared brain wins when it is available. Identity, voice, guardrails, the
+  // programme catalogue, the FAQ and the qualification rules are then identical to
+  // WhatsApp's — only this bot's tools and its intro line stay local. If the brain has
+  // never been reached we fall through to the config.yaml prompt below, so the bot keeps
+  // answering either way.
+  const brain = getBrain();
+  if (brain) {
+    const extras = [
+      `In your FIRST message to a new customer, introduce yourself with: "${c.introLine}"`,
+      `You are chatting on ${platform} DM.`,
+      c.extraRules
+        ? "OWNER'S ADDITIONAL RULES (follow strictly)\n" + c.extraRules
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return `${renderBrainPrompt(brain)}\n\n═══ THIS CHANNEL ═══\n${extras}\n`;
+  }
+
   const faqs = c.faqs.map((f) => `Q: ${f.q}\nA: ${f.a}`).join("\n");
 
   // Get current date in IST

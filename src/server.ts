@@ -7,6 +7,7 @@ import { generateAndSendReply, notifyTeam } from "./bot.js";
 import { handleCommentEvent } from "./comments.js";
 import { sendText, validateToken } from "./meta.js";
 import { CONFIG, ENV, PAGE_TOKENS } from "./settings.js";
+import { startBrain, brainStatus } from "./brain.js";
 import { Store } from "./store.js";
 import type { MetaMessagingEvent, MetaWebhookBody, Platform } from "./types.js";
 
@@ -339,6 +340,7 @@ app.get("/health", async (_req: Request, res: Response) => {
     ok: dbOk,
     db: dbOk,
     tokensOk,
+    brain: brainStatus(),
     startedAt: startedAt.toISOString(),
     lastWebhookAt: health.lastWebhookAt,
     lastReplySentAt: health.lastReplySentAt,
@@ -370,6 +372,11 @@ async function boot(): Promise<void> {
       await new Promise((r) => setTimeout(r, Math.min(attempt * 3000, 30_000)));
     }
   }
+
+  // The shared brain, before we start taking webhooks. If it can't be reached the bot
+  // still starts and runs off config.yaml — a Meta webhook that stops answering is worse
+  // than a stale prompt — and it says so in the logs and on /health.
+  await startBrain(ENV.BRAIN_CHANNEL || "instagram");
 
   app.listen(PORT, () => log(`Chat Lead Bot listening on port ${PORT}`));
 
