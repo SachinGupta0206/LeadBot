@@ -316,7 +316,7 @@ async function checkTokens(): Promise<void> {
     };
     if (!result.ok) {
       await notifyTeam(
-        `⚠️ Svastha bot: access token for account ${accountId} is not working — the bot cannot reply on that Page/IG account. Regenerate the token in the Meta app and update PAGE_TOKENS. (${result.error?.slice(0, 160)})`,
+        `⚠️ LeadBot: access token for account ${accountId} is not working — the bot cannot reply on that Page/IG account. Regenerate the token in the Meta app and update PAGE_TOKENS. (${result.error?.slice(0, 160)})`,
         { account_id: accountId },
       );
     }
@@ -326,7 +326,7 @@ async function checkTokens(): Promise<void> {
 // ── Status page + owner control panel ───────────────────────────────
 app.get("/", (_req: Request, res: Response) => {
   res.send(`<html><body style="font-family:sans-serif;max-width:640px;margin:40px auto">
-    <h2>🟢 ${CONFIG.business.name} Chat Bot is running</h2>
+    <h2>🟢 LeadBot is running</h2>
     <p>Up since ${startedAt.toISOString()}</p>
     <p>Webhook endpoint: <code>/webhook</code> · Control panel: <code>/admin?key=...</code></p>
   </body></html>`);
@@ -378,7 +378,7 @@ async function boot(): Promise<void> {
   // than a stale prompt — and it says so in the logs and on /health.
   await startBrain(ENV.BRAIN_CHANNEL || "instagram");
 
-  app.listen(PORT, () => log(`Chat Lead Bot listening on port ${PORT}`));
+  app.listen(PORT, () => log(`LeadBot listening on port ${PORT}`));
 
   // Token health now and every 6 hours
   void checkTokens();

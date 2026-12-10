@@ -72,7 +72,7 @@ export function adminRouter(store: Store, health?: HealthState): Router {
         }">${label}</a>`,
     ).join("");
     return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>${esc(title)} — Svastha Bot</title><style>
+    <title>${esc(title)} — LeadBot</title><style>
       body{font-family:system-ui,sans-serif;max-width:1150px;margin:0 auto;padding:16px;color:#1a1a1a;background:#fff}
       table{border-collapse:collapse;width:100%;margin-bottom:28px;font-size:13.5px}
       th,td{border:1px solid #e3e3e3;padding:6px 8px;text-align:left;vertical-align:top}
@@ -91,7 +91,7 @@ export function adminRouter(store: Store, health?: HealthState): Router {
       .pill{display:inline-block;background:#eef;border-radius:10px;padding:1px 8px;margin:1px;font-size:12px}
       nav{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid #eee;padding-bottom:10px;margin-bottom:12px}
     </style></head><body>
-    <h2>Svastha Bot — ${esc(title)}</h2>
+    <h2>LeadBot — ${esc(title)}</h2>
     <nav>${nav}</nav>
     ${req.query.saved ? '<div class="ok">✅ Saved — active from the next message onward.</div>' : ""}
     ${body}

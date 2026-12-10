@@ -1,7 +1,7 @@
-{
-  "name": "svastha-chat-bot",
+﻿{
+  "name": "lead-bot",
   "version": "2.0.0",
-  "description": "Svastha FB + Instagram DM booking assistant (Claude + MongoDB + Railway)",
+  "description": "FB + Instagram DM booking assistant (Claude + MongoDB + Railway)",
   "type": "module",
   "engines": {
     "node": ">=18"
@@ -27,3 +27,4 @@
     "typescript": "^5.6.0"
   }
 }
+
