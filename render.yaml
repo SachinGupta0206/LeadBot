@@ -1,0 +1,51 @@
+services:
+  - type: web
+    name: leadbot
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Required (settings.ts fails fast without these)
+      - key: VERIFY_TOKEN
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: SALES_WEBHOOK_URL
+        sync: false
+      - key: SUPPORT_WEBHOOK_URL
+        sync: false
+      - key: PAGE_TOKENS
+        sync: false
+      # Optional but used in production
+      - key: APP_SECRET
+        sync: false
+      - key: NOTIFY_WEBHOOK_URL
+        sync: false
+      - key: ADMIN_KEY
+        sync: false
+      - key: CUSTOMER_API_URL
+        sync: false
+      - key: CUSTOMER_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: BRAIN_URL
+        sync: false
+      - key: BRAIN_API_KEY
+        sync: false
+      - key: BRAIN_CHANNEL
+        sync: false
+      - key: DB_NAME
+        sync: false
+      # Render sets PORT automatically — the app reads ENV.PORT, so this is fine.
+      # After deploy, set SELF_URL to the Render URL so the keep-alive ping works.
+      - key: SELF_URL
+        sync: false
